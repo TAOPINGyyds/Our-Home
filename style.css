@@ -467,3 +467,45 @@ input[type=range]{appearance:auto;-webkit-appearance:auto;padding:0;border:none;
 input[type=color]{width:52px;height:36px;padding:3px;cursor:pointer}
 .swatches{display:flex;gap:8px;flex-wrap:wrap}.swatch{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);cursor:pointer}.swatch.active{border-color:var(--ink-strong);transform:scale(1.08)}
 @media(max-width:640px){.settings-layout{display:block}.settings-nav{flex-direction:row;overflow-x:auto;position:static;margin-bottom:14px;padding-bottom:4px}.settings-nav button{white-space:nowrap}}
+
+/* ---------- 手机横向溢出修复 ----------
+   根因：body 是网格但没写列宽，隐式列按内容固有宽度（auto） sizing，
+   设置页签一排不换行按钮把整列撑到约 490px，顶栏/页面/底栏一起变宽，
+   右侧被屏幕截断。下面把每一层都钉死在屏幕宽度内。 */
+html,body{ width:100%; max-width:100%; overflow-x:clip; }
+body{ grid-template-columns:minmax(0,1fr); }
+#topbar,#pages,#tabbar{ min-width:0; max-width:100%; }
+#pages{ width:min(100%,760px); }
+.page{ width:100%; min-width:0; overflow-x:clip; }
+#page-chat.active{ grid-template-columns:minmax(0,1fr); }
+#msgList,#composerWrap,#composer{ min-width:0; max-width:100%; }
+.settings-layout,.settings-panels,.settings-panel,.card,.field,.item,.list{ min-width:0; max-width:100%; }
+.settings-nav{ max-width:100%; min-width:0; }
+.settings-nav button{ flex:none; }
+input,select,textarea{ max-width:100%; min-width:0; }
+.row>*{ flex:1 1 140px; min-width:min(140px,100%); }
+.avatar-edit{ min-width:min(220px,100%); }
+.btn{ max-width:100%; }
+#tabbar button{ flex:1 1 0; min-width:0; }
+img,video{ max-width:100%; }
+.hint,.item p,.item h4,.result,.msg .body,.card p{ overflow-wrap:anywhere; }
+.stats{ grid-template-columns:repeat(4,minmax(0,1fr)); }
+.range-row input{ min-width:0; }
+.search-row,.search-box{ min-width:0; max-width:100%; }
+.palace-tabs,.tool-list,.tags{ max-width:100%; }
+@media (min-width:760px){ #tabbar button{ flex:none; width:110px; } }
+@media (max-width:640px){
+  .settings-nav{ overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  .settings-nav::-webkit-scrollbar{ display:none; }
+  /* 手机端密度：正文 15px 不变，标题与卡片内边距收紧 */
+  .page{ padding:18px 14px 28px; }
+  #topbar{ padding-left:16px; padding-right:16px; }
+  .page-head{ margin-bottom:14px; }
+  .page-head h2{ font-size:19px; }
+  .card{ padding:16px; margin-bottom:12px; border-radius:16px; }
+  .card-title{ font-size:14.5px; }
+  .name{ font-size:16px; }
+  .field{ margin-top:14px; }
+  .stats{ grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #msgList{ padding:16px 14px 10px; }
+}

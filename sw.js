@@ -1,5 +1,5 @@
 /* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。 */
-const CACHE = "you-home-v1";
+const CACHE = "you-home-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest",
                "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {
