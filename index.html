@@ -194,8 +194,9 @@
       <label class="field"><span>向量维度（bge-m3 是 1024）</span>
         <input id="setEmbedDims" type="number" min="64" max="8192" step="1">
       </label>
-      <label class="field"><span>每轮最多想起几块碎片（1-12）</span>
-        <input id="setTopK" type="number" min="1" max="12" step="1">
+      <label class="field"><span>每轮最多想起几块碎片（0-12）</span>
+        <input id="setTopK" type="number" min="0" max="12" step="1">
+        <p class="hint">设为 0 就只靠网关的 Ombre 召回；本地碎片照常记、照常做梦，只是不往对话里塞。</p>
       </label>
       <label class="check-field"><input id="setDreamAuto" type="checkbox"><span>自动做梦（未固化碎片积到 60 块时，间隔至少 6 小时）</span></label>
       <label class="field"><span>做梦深度</span>

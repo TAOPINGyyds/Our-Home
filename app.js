@@ -594,6 +594,8 @@ const recent = messages.filter(m=>m.text).slice(-4);
 const lastUser = [...messages].reverse().find(m=>m.role==="me" && m.text);
 const diag = {mode: embedConfigured()? "向量+BM25": "BM25（向量模式未启用）",
 candidates:0, gate:null, injected:[], rejected:[], note:""};
+const topK = MC.clamp(S.topK==null || S.topK==="" || !Number.isFinite(Number(S.topK))? 6: Math.round(Number(S.topK)), 0, 12);
+if(topK===0){ diag.mode = "本地召回已关"; diag.note = "本地召回已关（0），本轮只靠网关 Ombre 召回"; return {selected:[], diag, injection:""};}
 if(!lastUser ||!chunks.length){ diag.note = chunks.length? "没有可召回的用户消息": "记忆碎片还是空的，聊几句后会自动织入"; return {selected:[], diag, injection:""};}
 let query = lastUser.text.slice(0,500);
 const aux = recent.filter(m=>m!==lastUser).map(m=>m.text).join(" ");
@@ -638,7 +640,6 @@ query, now, recentInjected:memState.recentInjected||[], cooldownEnabled:S.cooldo
 return {c, cos:cosines[i], bm25:bm25[i],...r};
 });
 const passed = scored.filter(x=>x.passed).sort((a,b)=>b.score-a.score);
-const topK = MC.clamp(Number(S.topK)||6, 1, 12);
 const floor = passed.length? passed[0].score * 0.4: 0;
 const selected = [];
 for(const x of passed){
@@ -1361,8 +1362,10 @@ function bindSettings(){
   $("#setMemEvery").onchange = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
   $("#setMemAuto").checked = !!S.memAuto;
   $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
-  $("#setTopK").value = S.topK || 6;
-  $("#setTopK").onchange = async e=>{ S.topK = Math.min(12, Math.max(1, Number(e.target.value)||6)); await saveSettings(); };
+  $("#setTopK").value = S.topK==null? 6: S.topK;
+  $("#setTopK").onchange = async e=>{ const n = Number(e.target.value);
+    S.topK = e.target.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)));
+    e.target.value = S.topK; await saveSettings(); };
   $("#setEmbedDims").value = S.embedDims || 1024;
   $("#setEmbedDims").onchange = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
   $("#setDreamAuto").checked = S.dreamAuto !== false;
@@ -1596,7 +1599,7 @@ function setupSettingsLayout(){
   const mem=document.createElement("div"); mem.className="card";
   mem.innerHTML=`<h3 class="card-title">记忆怎么记、怎么想起</h3>
     ${numField("chunkLimit","最多留多少块碎片",200,10000,"超过后先清最淡、最旧的，置顶的不清。")}
-    ${numField("topK2","一次最多想起几块",1,12,"聊一轮时，幽最多带几块旧碎片进脑子。")}
+    ${numField("topK2","一次最多想起几块",0,12,"聊一轮时，幽最多带几块本地旧碎片进脑子。设为 0 就只靠网关的 Ombre 召回；本地碎片照常记、照常做梦，只是不往对话里塞。")}
     <label class="check-field"><input type="checkbox" id="cooldownEnabled"><span>刚想起过的先歇一歇</span></label>
     ${numField("cooldownHours","歇多久（小时）",0,48,"这段时间里同一块碎片不容易再被想起，你问“还记得吗”时例外。")}
     ${numField("salienceThreshold","多淡的碎片不收",0,0.6,"数字越大，只收越重要的。默认 0.05。",0.01)}
@@ -1710,7 +1713,9 @@ function bindMemorySettings(){
     growthEveryRounds:"growthEveryRounds",growthEverySummaries:"growthEverySummaries"};
   for(const [id,key] of Object.entries(map)){
     const el=$("#mem-"+id); if(!el)continue; el.value=S[key];
-    el.onchange=async()=>{ S[key]=Number(el.value); await saveSettings();
+    el.onchange=async()=>{ const n=Number(el.value);
+      S[key]= key==="topK"? (el.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)))): n;
+      el.value=S[key]; await saveSettings();
       const old=$("#setTopK"); if(old&&key==="topK")old.value=S.topK; };
   }
   const cd=$("#cooldownEnabled"); cd.checked=S.cooldownEnabled!==false;
