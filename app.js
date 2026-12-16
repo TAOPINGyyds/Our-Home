@@ -11,7 +11,7 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove(
 /* ---------- IndexedDB ---------- */
 let db;
 function openDB(){ return new Promise((res, rej)=>{
-  const r = indexedDB.open("you-home", 3);
+  const r = indexedDB.open("you-home", 4);
   r.onupgradeneeded = () => { const d=r.result;
     if(!d.objectStoreNames.contains("messages")) d.createObjectStore("messages",{keyPath:"id"});
     if(!d.objectStoreNames.contains("memories")) d.createObjectStore("memories",{keyPath:"id"});
@@ -20,6 +20,9 @@ function openDB(){ return new Promise((res, rej)=>{
     if(!d.objectStoreNames.contains("chunks")) d.createObjectStore("chunks",{keyPath:"chunkId"});
     if(!d.objectStoreNames.contains("dreamLogs")) d.createObjectStore("dreamLogs",{keyPath:"id"});
     if(!d.objectStoreNames.contains("vault")) d.createObjectStore("vault",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("ombreQueue")) d.createObjectStore("ombreQueue",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("ombreLedger")) d.createObjectStore("ombreLedger",{keyPath:"hash"});
+    if(!d.objectStoreNames.contains("ombreMirror")) d.createObjectStore("ombreMirror",{keyPath:"hash"});
   };
   r.onsuccess = ()=>{ db=r.result; res(); };
   r.onerror = ()=>rej(r.error);
@@ -48,7 +51,9 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
-  videoUrl:"", videoKey:"", videoModel:"", mcpServers:[] };
+  videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
+  ombreUrl:"", ombreToken:"", ombreAuto:false,
+  ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true };
 let S = {...DEFAULTS};
 async function loadSettings(){
   let fromDb = {};
@@ -57,6 +62,12 @@ async function loadSettings(){
   try{ fromLocal = JSON.parse(localStorage.getItem("you-home-settings") || "{}"); }catch(_){}
   // 两份取并集，IndexedDB 为准；哪份丢了另一份还能救回来
   S = {...DEFAULTS, ...fromLocal, ...fromDb};
+  // 旧版“做梦写回 MCP”迁移到 Ombre 联动：地址/令牌从第一个 MCP 服务器借，开关保持原样
+  if(!S.ombreUrl && S.mcpServers && S.mcpServers[0]){
+    S.ombreUrl = S.mcpServers[0].url || "";
+    if(!S.ombreToken) S.ombreToken = S.mcpServers[0].token || "";
+    if(S.writebackMcp) S.ombreAuto = true;
+  }
 }
 async function saveSettings(){
   try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){}
@@ -145,16 +156,22 @@ async function loadMessages(){
   }
   renderMessages();
 }
+const OMBRE_RECALL_NOTE = "Ombre 的长期记忆由网关每轮自动带进来，这里只补原文碎片，两边不重复。";
+function ombreDiagHTML(m){
+  if(!m.ombreDiag || !m.ombreDiag.length) return "";
+  return m.ombreDiag.map(e=>`<br>Ombre 写回：${esc(e.title)}（${esc(e.reason)}）`).join("");
+}
 function recalledHTML(m){
   if(!m.recalled || !m.recalled.length){
-    return m.recallDiag ? `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}</p></details>` : "";
+    return m.recallDiag ? `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}<br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}</p></details>` : "";
   }
   const d = m.recallDiag || {};
   return `<details class="recalled"><summary>${esc(S.nameYou||"幽")}这轮想起了什么（${m.recalled.length} 块）</summary>
     <ul>${m.recalled.map(r=>`<li>${esc(r.title)} <span class="conf">综合分 ${r.score}</span></li>`).join("")}</ul>
     <p class="diag">召回方式：${esc(d.mode||"")} · 候选 ${d.candidates||0} 块${d.gate!=null?` · 相似度门槛 ${d.gate}${d.calibrated?"（自动校准）":""}`:""}
     ${(d.injected||[]).map(x=>`<br>注入：${esc(x.title)}（余弦 ${x.cos==null?"—":x.cos} / BM25 ${x.bm25}${x.cooled?" / 冷却降权":""}）`).join("")}
-    ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}</p></details>`;
+    ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}
+    <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}</p></details>`;
 }
 function mediaHTML(m){
   if(!m.media) return "";
@@ -269,6 +286,29 @@ async function replyFromYou(){
                               : await demoReply(t=>{ draft.text=t; if(bodyEl()) bodyEl().textContent=stripPrivateForDisplay(t); scrollChat(); });
     const sealed = await extractAndSealPrivate(full || "");
     draft.text = sealed || "（幽没有回复，检查一下网关设置）";
+    // Ombre 自动写回：不靠模型自觉，规则触发（明确记住 / 情绪时刻）
+    try{
+      const lastUser = [...messages].reverse().find(m=>m.role==="me" && m.text);
+      const cands = [];
+      if(lastUser && S.ombreWriteExplicit !== false){
+        const c = OC.explicitCandidate(lastUser.text, {ts:lastUser.ts});
+        if(c) cands.push(c);
+      }
+      if(lastUser && S.ombreWriteEmotion !== false && !cands.length){
+        const c = OC.emotionCandidate(lastUser.text, draft.text,
+          {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽"});
+        if(c) cands.push(c);
+      }
+      if(cands.length){
+        draft.ombreDiag = await enqueueOmbreCandidates(cands);
+        processOmbreQueue(false).then(events=>{
+          if(events && events.length){
+            draft.ombreDiag = [...(draft.ombreDiag||[]), ...events];
+            dbPut("messages", draft).catch(()=>{}); renderMessages();
+          }
+        }).catch(()=>{});
+      }
+    }catch(_){/* 写回失败不影响聊天，本地数据都在 */}
   }catch(err){
     draft.text = friendlyError(err);
   }
@@ -409,6 +449,7 @@ $("#memImport").onchange = async e => {
 参考 Nuojiji 向量模式的设计参数（见 research 报告），代码自写。
 摘要/事实抽取只是辅助层，向量碎片才是主记忆。 */
 const MC = window.MemCore;
+const OC = window.OmbreCore;
 let chunks = [], dreamLogs = [];
 let persona = {workingMemory:"", stance:"", imprint:"", updatedAt:0};
 let memState = {cursorTs:0, lastRun:0, lastNote:"",
@@ -666,22 +707,23 @@ if(r.workingMemory) persona.workingMemory = String(r.workingMemory).slice(0,200)
 if(r.stance) persona.stance = String(r.stance).slice(0,120);
 persona.updatedAt = now; await savePersona();
 let cards = 0, insights = 0, todos = 0, superseded = 0;
+const dreamAdded = [];
 for(const card of (r.cards||[]).slice(0,4)){
 const m = {id:uid(), kind:"summary", source:"consolidation",
 title:String(card.title||"梦境卡片").slice(0,40), body:String(card.body||""),
 tags:["梦境",...(card.tags||[])], ts:now, importance:4};
-memories.unshift(m); await dbPut("memories", m); cards++;
+memories.unshift(m); await dbPut("memories", m); cards++; dreamAdded.push(m);
 }
 for(const ins of (r.insights||[]).slice(0,2)){
 const m = {id:uid(), kind:"fact", origin:"dream", timeless:true,
 title:String(ins.text||"").slice(0,40), body:String(ins.text||""),
 evidence:String(ins.evidence||""), confidence:.8, tags:["领悟"], ts:now, importance:4};
-memories.unshift(m); await dbPut("memories", m); insights++;
+memories.unshift(m); await dbPut("memories", m); insights++; dreamAdded.push(m);
 }
 for(const t of (r.prospective||[]).slice(0,3)){
 const m = {id:uid(), kind:"todo", title:String(t.text||t).slice(0,40),
 body:String(t.text||t), tags:["挂念"], ts:now, importance:4};
-memories.unshift(m); await dbPut("memories", m); todos++;
+memories.unshift(m); await dbPut("memories", m); todos++; dreamAdded.push(m);
 }
 const materialText = picked.map(c=>c.text).join("\n");
 for(const kw of (r.superseded||[])){
@@ -706,7 +748,9 @@ dreamLogs = dreamLogs.slice(0,30);
 renderPalace();
 if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦完成：" + log.note;
 if(manual) toast("做梦整理完成");
-if(S.writebackMcp) writebackToOmbre(memories.slice(0,cards+insights+todos)).catch(()=>{});
+if(S.ombreWriteCards !== false && dreamAdded.length)
+enqueueOmbreCandidates(dreamAdded.map(m=>OC.cardCandidate(m)).filter(Boolean))
+  .then(()=>processOmbreQueue(false)).catch(()=>{});
 }catch(e){
 if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦失败：" + friendlyError(e) + " 碎片还在，没丢。";
 if(manual) toast("做梦失败，碎片还在");
@@ -780,21 +824,12 @@ memState.lastRun = now; memState.lastNote = "摘要辅助层已整理";
 memState.summariesSinceGrowth=(memState.summariesSinceGrowth||0)+1;
 if(memState.summariesSinceGrowth>=(Number(S.growthEverySummaries)||5)){memState.summariesSinceGrowth=0; updateGrowth().catch(()=>{});}
 await saveMemState(); renderPalace();
+if(S.ombreWriteCards !== false && added.length)
+enqueueOmbreCandidates(added.map(m=>OC.cardCandidate(m)).filter(Boolean))
+  .then(()=>processOmbreQueue(false)).catch(()=>{});
 if(manual) toast("摘要整理好了");
 }catch(e){ if(manual) toast("摘要整理失败：" + friendlyError(e));}
 finally{ organizing = false;}
-}
-async function writebackToOmbre(added){
-const server = S.mcpServers[0];
-if(!server ||!added.length) return;
-await mcpSession(server);
-const r = await mcpCall(server, "tools/list", {});
-const tool = ((r && r.tools) || []).find(t=>/remember|memory|hold|store|write|save/i.test(t.name));
-if(!tool){ toast("MCP 服务器上没找到写记忆的工具，本地记忆已保存"); return;}
-for(const m of added)
-await mcpCall(server, "tools/call", {name:tool.name,
-arguments:{content:m.title+"："+m.body, title:m.title, tags:m.tags||[]}});
-toast("已通过 MCP 写回 Ombre");
 }
 
 /* ----- 记忆宫殿 ----- */
@@ -851,6 +886,29 @@ const list = memories.filter(m=>memKind(m)==="growth" && (!q || (m.title+m.body)
 box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有成长轨迹。做梦时，或聊够轮数后，幽会留下细微变化。</div>`)
 + `<p class="hint">向量碎片是主记忆；摘要是辅助编年层，可在设置里关。成长轨迹主要随做梦更新。</p>`;
 bindMemItems(box);
+}else if(palaceTab === "ombre"){
+const list = ombreMirror.filter(m=>!q || (m.title+m.body+(m.tags||[]).join(" ")).toLowerCase().includes(q));
+box.innerHTML = `<div class="card">
+<h3 class="card-title">Ombre 镜像（只读）</h3>
+<p class="hint">这是 Ombre 记忆备份的只读副本，方便你查看，也用来写回前查重复。它不回传、不算本地碎片，改这里不会动 Ombre。</p>
+<div class="row">
+<label class="btn soft">导入 Ombre 备份<input id="ombreMirrorImport" type="file" accept=".md,.markdown,.txt,.json,.zip" multiple hidden></label>
+${ombreMirror.length?'<button class="btn danger" id="ombreMirrorClear">清空镜像</button>':""}
+</div></div>`
++ (list.length? list.map(m=>`
+<div class="item"><h4>${esc(m.title)}</h4><p>${esc(m.summary||m.body)}</p>
+<div class="tags"><span class="tag-chip">只读镜像</span>
+${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
+${m.sourceFile?`<span class="tag-chip">${esc(m.sourceFile)}</span>`:""}</div>
+${m.ts?`<div class="when">${fmtTime(m.ts)}</div>`:""}</div>`).join("")
+: `<div class="empty">还没有镜像。把 Ombre 的备份文件（md / json / zip）导进来就能在这里看。</div>`);
+const imp = $("#ombreMirrorImport");
+if(imp) imp.onchange = e=>{ importOmbreMirror([...e.target.files]).catch(()=>toast("导入失败，换个文件试试")); e.target.value=""; };
+const clr = $("#ombreMirrorClear");
+if(clr) clr.onclick = async ()=>{
+if(!confirm("清空 Ombre 镜像吗？只删这里的只读副本，不动 Ombre 本身。")) return;
+ombreMirror = []; await dbClear("ombreMirror"); renderPalace(); toast("镜像已清空");
+};
 }else if(palaceTab === "dreams"){
 box.innerHTML = (dreamLogs.length? dreamLogs.map(d=>`
 <div class="item"><h4>${d.depth==="deep"?"深梦":"浅梦"} · ${fmtTime(d.ts)}</h4>
@@ -964,17 +1022,30 @@ function editDiary(d){
                body:$("#dBody").value, ts:d?.ts||Date.now()};
     diary = [v, ...diary.filter(x=>x.id!==v.id)];
     await dbPut("diary", v); closeModal(); renderDiary(); toast("存好了");
+    if(S.ombreWriteDiary !== false){
+      const c = OC.diaryCandidate(v);
+      if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
+    }
   };
   if(d) $("#dDel").onclick = async ()=>{ diary=diary.filter(x=>x.id!==d.id); await dbDel("diary",d.id); closeModal(); renderDiary(); };
 }
 
 /* ---------- MCP 客户端骨架（JSON-RPC over HTTP） ---------- */
 let mcpSeq = 0;
+const mcpSessions = new Map(); // url -> mcp-session-id（流式 HTTP 需要回带）
 async function mcpCall(server, method, params){
-  const resp = await fetch(server.url, {method:"POST",
-    headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
-             ...(server.token?{"Authorization":"Bearer "+server.token}:{})},
-    body:JSON.stringify({jsonrpc:"2.0", id:++mcpSeq, method, params:params||{}})});
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), 20000);
+  let resp;
+  try{
+    resp = await fetch(server.url, {method:"POST", signal:ctl.signal,
+      headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
+               ...(server.token?{"Authorization":"Bearer "+server.token}:{}),
+               ...(mcpSessions.get(server.url)?{"Mcp-Session-Id":mcpSessions.get(server.url)}:{})},
+      body:JSON.stringify({jsonrpc:"2.0", id:++mcpSeq, method, params:params||{}})});
+  }finally{ clearTimeout(timer); }
+  const sid = resp.headers.get("mcp-session-id");
+  if(sid) mcpSessions.set(server.url, sid);
   if(!resp.ok) throw new Error("MCP 服务器返回 " + resp.status);
   const text = await resp.text();
   let j;
@@ -987,7 +1058,15 @@ async function mcpCall(server, method, params){
 }
 async function mcpSession(server){
   await mcpCall(server, "initialize", {protocolVersion:"2024-11-05", capabilities:{},
-    clientInfo:{name:"you-home", version:"0.1"}});
+    clientInfo:{name:"you-home", version:"0.2"}});
+  // 有些服务器要求初始化后发通知；失败不拦后面的调用
+  try{
+    await fetch(server.url, {method:"POST",
+      headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
+               ...(server.token?{"Authorization":"Bearer "+server.token}:{}),
+               ...(mcpSessions.get(server.url)?{"Mcp-Session-Id":mcpSessions.get(server.url)}:{})},
+      body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+  }catch(_){}
 }
 function currentMcpServer(){
   const i = Number($("#mcpServerSel").value || 0);
@@ -1040,6 +1119,222 @@ $("#mcpCall").onclick = async ()=>{
   }catch(e){ box.textContent = friendlyError(e); }
 };
 
+/* ---------- Ombre 联动桥 ----------
+分工：Ombre 管精选长期（钉选、情感桶、脱水、衰减、日记拆桶），
+这里管原文现场（逐字碎片、近期对话、成长轨迹、私藏）。
+Ombre 的召回由网关每轮自动完成，这里绝不重复注入；
+只负责把提炼好的东西自动写回去，不靠模型自觉，也不用人提醒。
+原文碎片永不整块上传。 */
+let ombreQueue = [], ombreLedger = [], ombreMirror = [];
+let ombreStatus = ""; // 设置页里显示的最近状态
+async function loadOmbre(){
+  try{ ombreQueue = (await dbAll("ombreQueue")).sort((a,b)=>a.ts-b.ts); }catch(_){ ombreQueue = []; }
+  try{ ombreLedger = await dbAll("ombreLedger"); }catch(_){ ombreLedger = []; }
+  try{ ombreMirror = (await dbAll("ombreMirror")).sort((a,b)=>(b.ts||0)-(a.ts||0)); }catch(_){ ombreMirror = []; }
+}
+const ombreServer = () => S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), token:S.ombreToken || ""} : null;
+function ombreFriendlyError(e){
+  const msg = String(e && e.message || e);
+  if(/Failed to fetch|NetworkError|Load failed/i.test(msg))
+    return "浏览器直连 Ombre 被拦下了，多半是 Ombre 没放行这个网页（CORS），或地址不对。待写的东西都留在队列里，没丢；放行后点「重试」就行。";
+  if(/AbortError|aborted/i.test(msg)) return "连 Ombre 超时了，待写的东西留在队列里，稍后重试。";
+  return msg;
+}
+function renderOmbreStatus(){
+  const q = $("#ombreQueueCount"), st = $("#ombreStatus");
+  if(q) q.textContent = ombreQueue.length
+    ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "" : "（自动写回还没开，开了才会发）")
+    : "没有待写回的";
+  if(st) st.textContent = ombreStatus;
+}
+/* 候选入队：先查本地记账和镜像，重复的不入队。返回诊断事件。 */
+async function enqueueOmbreCandidates(cands){
+  const events = [];
+  for(const c of cands || []){
+    if(!c) continue;
+    const status = OC.ledgerStatus(c.hash, ombreLedger);
+    if(status){
+      events.push({title:c.title, reason: status === "sent" ? "以前写回过，跳过" : "Ombre 里已有近似的，跳过"});
+      continue;
+    }
+    if(ombreQueue.some(q=>q.hash===c.hash)){
+      events.push({title:c.title, reason:"已在待写队列里"});
+      continue;
+    }
+    const mirrorDup = OC.findNearDuplicate(c.title + "\n" + c.body,
+      ombreMirror.map(m=>m.title + "\n" + m.body));
+    if(mirrorDup.dup){
+      const row = {hash:c.hash, status:"skipped-duplicate", title:c.title, ts:Date.now(), note:"镜像里已有近似内容"};
+      ombreLedger.push(row); await dbPut("ombreLedger", row);
+      events.push({title:c.title, reason:"Ombre 镜像里已有近似的，跳过"});
+      continue;
+    }
+    ombreQueue.push(c); await dbPut("ombreQueue", c);
+    events.push({title:c.title, reason: S.ombreAuto && S.ombreUrl ? "已排队写回 Ombre" : "已排队，等联动开启后写回"});
+  }
+  renderOmbreStatus();
+  return events;
+}
+let ombreToolsCache = null;
+async function ombreTools(server){
+  if(ombreToolsCache && ombreToolsCache.url === server.url) return ombreToolsCache.tools;
+  await mcpSession(server);
+  const r = await mcpCall(server, "tools/list", {});
+  const tools = (r && r.tools) || [];
+  ombreToolsCache = {url:server.url, tools};
+  return tools;
+}
+function mcpResultText(r){
+  if(!r) return "";
+  if(Array.isArray(r.content)) return r.content.map(c=>c.text||"").join("\n");
+  return JSON.stringify(r);
+}
+/* 按工具自己的参数表拼参数，字段名对不上就退回常见叫法 */
+function buildToolArgs(tool, cand){
+  const props = (tool && tool.inputSchema && tool.inputSchema.properties) || {};
+  const pick = names => names.find(n=>n in props);
+  const args = {};
+  const contentKey = pick(["content","text","body","memory","note","diary"]) || "content";
+  args[contentKey] = cand.content;
+  const titleKey = pick(["title","name"]);
+  if(titleKey) args[titleKey] = cand.title;
+  const tagsKey = pick(["tags","labels"]);
+  if(tagsKey) args[tagsKey] = cand.tags;
+  const sourceKey = pick(["source","origin"]);
+  if(sourceKey) args[sourceKey] = "you-home";
+  return args;
+}
+let ombreProcessing = false;
+/* 处理队列：先 breath_search 查近似，已有就不重复写；失败保留队列。 */
+async function processOmbreQueue(manual){
+  if(ombreProcessing) return [];
+  const server = ombreServer();
+  if(!server || !ombreQueue.length) return [];
+  if(!S.ombreAuto && !manual) return [];
+  ombreProcessing = true;
+  const events = [];
+  try{
+    const tools = await ombreTools(server);
+    const byName = Object.fromEntries(tools.map(t=>[t.name, t]));
+    for(const cand of [...ombreQueue].slice(0, 10)){
+      try{
+        if(byName.breath_search){
+          const found = await mcpCall(server, "tools/call",
+            {name:"breath_search", arguments:{query:(cand.title + " " + cand.body).slice(0, 200)}});
+          const foundText = mcpResultText(found);
+          // 搜回来的整段文本按段落切开逐段比，避免整段稀释重叠度
+          const segments = foundText.split(/\n{2,}|^[-*]\s+/m).filter(x=>x.trim().length > 8);
+          const dup = OC.findNearDuplicate(cand.title + "\n" + cand.body,
+            segments.length ? segments : [foundText]);
+          if(dup.dup){
+            const row = {hash:cand.hash, status:"skipped-duplicate", title:cand.title,
+              ts:Date.now(), note:"breath_search 查到近似内容"};
+            ombreLedger.push(row); await dbPut("ombreLedger", row);
+            ombreQueue = ombreQueue.filter(q=>q.hash!==cand.hash);
+            await dbDel("ombreQueue", cand.id);
+            events.push({title:cand.title, reason:"Ombre 里已有近似的，跳过没重复写"});
+            continue;
+          }
+        }
+        const tool = byName[cand.tool] || byName.hold;
+        if(!tool) throw new Error("Ombre 上没找到 " + cand.tool + " 工具");
+        const r = await mcpCall(server, "tools/call",
+          {name:tool.name, arguments:buildToolArgs(tool, cand)});
+        const row = {hash:cand.hash, status:"sent", title:cand.title, ts:Date.now(),
+          tool:tool.name, result:mcpResultText(r).slice(0, 300)};
+        ombreLedger.push(row); await dbPut("ombreLedger", row);
+        ombreQueue = ombreQueue.filter(q=>q.hash!==cand.hash);
+        await dbDel("ombreQueue", cand.id);
+        events.push({title:cand.title, reason:"已写回 Ombre（" + tool.name + "）"});
+      }catch(e){
+        cand.attempts = (cand.attempts || 0) + 1;
+        cand.lastError = ombreFriendlyError(e);
+        await dbPut("ombreQueue", cand);
+        ombreStatus = cand.lastError;
+        events.push({title:cand.title, reason:"这次没写成，留在队列里下次重试"});
+        break; // 连不上就别一条条撞了
+      }
+    }
+    if(events.some(e=>e.reason.startsWith("已写回")))
+      ombreStatus = "最近一次写回成功：" + new Date().toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"});
+  }catch(e){
+    ombreStatus = ombreFriendlyError(e);
+    if(manual) toast(ombreStatus);
+  }finally{
+    ombreProcessing = false;
+    renderOmbreStatus();
+  }
+  return events;
+}
+async function testOmbreConnection(){
+  const server = ombreServer();
+  const box = $("#ombreTestResult");
+  if(!server){ if(box) box.textContent = "先填 Ombre 的 MCP 地址。"; return; }
+  if(box) box.textContent = "连接中…";
+  ombreToolsCache = null;
+  try{
+    const tools = await ombreTools(server);
+    const names = tools.map(t=>t.name);
+    const need = ["breath_search", "hold", "grow"];
+    const missing = need.filter(n=>!names.includes(n));
+    if(box) box.textContent = "连上了。可用工具：" + (names.join("、") || "（没有公布）")
+      + (missing.length ? "。注意：没看到 " + missing.join("、") + "，写回可能用不了。" : "。写回需要的工具都在。");
+    ombreStatus = "连接正常";
+  }catch(e){
+    if(box) box.textContent = ombreFriendlyError(e);
+    ombreStatus = ombreFriendlyError(e);
+  }
+  renderOmbreStatus();
+}
+
+/* ---------- Ombre 镜像导入（只读，含 zip） ---------- */
+async function unzipTextFiles(file){
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const dec = new TextDecoder();
+  const out = [];
+  let off = 0;
+  while(off + 30 <= buf.length && view.getUint32(off, true) === 0x04034b50){
+    const method = view.getUint16(off + 8, true);
+    const compSize = view.getUint32(off + 18, true);
+    const nameLen = view.getUint16(off + 26, true);
+    const extraLen = view.getUint16(off + 28, true);
+    const name = dec.decode(buf.subarray(off + 30, off + 30 + nameLen));
+    const dataStart = off + 30 + nameLen + extraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    if(/\.(md|markdown|txt|json)$/i.test(name) && compSize > 0){
+      try{
+        let text;
+        if(method === 0) text = dec.decode(comp);
+        else if(method === 8 && typeof DecompressionStream !== "undefined"){
+          const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+          text = await new Response(stream).text();
+        }
+        if(text != null) out.push({name:name.split("/").pop(), text});
+      }catch(_){/* 单个文件解不开就跳过 */}
+    }
+    if(compSize === 0 && (view.getUint16(off + 6, true) & 0x08)) break; // 数据描述符式 zip 不硬撑
+    off = dataStart + compSize;
+  }
+  return out;
+}
+async function importOmbreMirror(files){
+  let added = 0, skipped = 0;
+  for(const f of files){
+    const parts = /\.zip$/i.test(f.name) ? await unzipTextFiles(f)
+      : [{name:f.name, text:await f.text()}];
+    for(const part of parts){
+      for(const item of OC.parseOmbreText(part.name, part.text)){
+        if(ombreMirror.some(m=>m.hash===item.hash)){ skipped++; continue; }
+        ombreMirror.unshift(item); await dbPut("ombreMirror", item); added++;
+      }
+    }
+  }
+  renderPalace();
+  toast(added ? `镜像导入好了：新增 ${added} 条${skipped ? `，重复 ${skipped} 条已跳过` : ""}`
+              : "没有新内容可导入（可能都重复了，或文件读不了）");
+}
+
 /* ---------- 设置绑定 ---------- */
 function bindSettings(){
   const map = [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
@@ -1074,8 +1369,6 @@ function bindSettings(){
   $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
   $("#setSummaryAux").checked = S.summaryAux !== false;
   $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
-  $("#setWriteback").checked = !!S.writebackMcp;
-  $("#setWriteback").onchange = async e=>{ S.writebackMcp = e.target.checked; await saveSettings(); };
   $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
   $("#avatarMeInput").onchange = e=>setAvatar("me", e.target.files[0]);
   $("#avatarYouReset").onclick = async ()=>{ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); };
@@ -1100,12 +1393,33 @@ $("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
 $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
     messages, memories, diary, chunks, dreamLogs, persona, memState,
-    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"",
+    ombreLedger, ombreMirror,
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"",
               mcpServers:S.mcpServers.map(s=>({...s, token:""}))}};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
   a.download = "you-home-backup.json"; a.click();
   toast("备份导出了（不含钥匙，安全）");
+};
+function downloadFile(name, text, type){
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text],{type}));
+  a.download = name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+function openExportData(){
+  return OC.buildOpenExport({messages, memories, diary, chunks, dreamLogs,
+    persona, memState, ombreLedger, ombreMirror,
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"",
+              mcpServers:S.mcpServers.map(x=>({...x, token:""}))}});
+}
+$("#exportMemJsonBtn").onclick = ()=>{
+  downloadFile("you-memory.json", JSON.stringify(openExportData().json, null, 2), "application/json");
+  toast("记忆 JSON 导出了，开放格式，不含钥匙和私藏");
+};
+$("#exportMemMdBtn").onclick = ()=>{
+  downloadFile("you-memory.md", openExportData().markdown, "text/markdown");
+  toast("记忆 Markdown 导出了，人能直接读");
 };
 $("#importBackup").onchange = async e=>{
   try{
@@ -1115,12 +1429,16 @@ $("#importBackup").onchange = async e=>{
     for(const d of data.diary||[]) await dbPut("diary", d);
     for(const c of data.chunks||[]) await dbPut("chunks", c);
     for(const d of data.dreamLogs||[]) await dbPut("dreamLogs", d);
+    for(const r of data.ombreLedger||[]) await dbPut("ombreLedger", r);
+    for(const m of data.ombreMirror||[]) await dbPut("ombreMirror", m);
+    await loadOmbre();
     if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
     if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
-    await loadMemState(); await loadChunks();
+    await loadMemState(); await loadChunks(); await loadOmbre();
   await loadMessages(); await loadMemories(); await loadDiary();
-  renderPalace(); updateStorageStatus();
+  renderPalace(); updateStorageStatus(); renderOmbreStatus();
   ingestNewMessages(false).catch(()=>{});
+  if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
   updateStorageStatus();
     toast("备份导入好了");
   }catch(_){ toast("这个文件读不了，确认是导出的备份文件"); }
@@ -1128,7 +1446,8 @@ $("#importBackup").onchange = async e=>{
 };
 $("#clearBtn").onclick = async ()=>{
   if(!confirm("真的清空这台设备上的聊天、记忆和日记吗？清空前建议先导出备份。")) return;
-  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault"]) await dbClear(s); chunks=[]; dreamLogs=[]; persona={workingMemory:"",stance:"",imprint:"",updatedAt:0}; await savePersona();
+  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror"]) await dbClear(s);
+  ombreQueue=[]; ombreLedger=[]; ombreMirror=[]; renderOmbreStatus(); chunks=[]; dreamLogs=[]; persona={workingMemory:"",stance:"",imprint:"",updatedAt:0}; await savePersona();
   memState = {cursorTs:0,lastRun:0,lastNote:"",ingestCursorMsgId:"",ingestCursorTs:0,dreamCursorTs:0,recentInjected:[],lastDreamAt:0}; await saveMemState();
   await loadMemState(); await loadChunks();
   await loadMessages(); await loadMemories(); await loadDiary();
@@ -1285,6 +1604,26 @@ function setupSettingsLayout(){
     ${numField("growthEveryRounds","聊多少轮更新成长轨迹",10,500,"也可以随做梦更新。")}
     ${numField("growthEverySummaries","整理几次摘要更新成长轨迹",1,50,"摘要只是辅助编年层，可关。")}`;
   panelEls.memory.appendChild(mem);
+  // Ombre 联动卡
+  const ob=document.createElement("div"); ob.className="card";
+  ob.innerHTML=`<h3 class="card-title">Ombre 联动</h3>
+    <p class="hint">分工是这样的：Ombre 管精选的长期记忆（钉选、情感桶、慢慢淡忘），这里管原文现场（逐字碎片、近期对话、成长轨迹、私藏）。Ombre 的记忆由网关每轮自动带给幽，这里不会再塞一遍。原文碎片不会整块上传，只有提炼好的卡片、你明确说“记住”的、情绪强烈的时刻和日记，才会自动写回 Ombre，写之前会先查有没有近似的，有就不重复写。</p>
+    <label class="field"><span>Ombre 的 MCP 地址</span>
+      <input id="ombreUrl" placeholder="如 https://…/mcp"></label>
+    <label class="field"><span>令牌</span>
+      <input id="ombreToken" type="password" autocomplete="off"></label>
+    <div class="row"><button class="btn soft" id="ombreTestBtn">测试连接</button></div>
+    <p class="hint" id="ombreTestResult"></p>
+    <label class="check-field"><input type="checkbox" id="ombreAuto"><span>自动写回（配好地址、测通了再开）</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteCards"><span>做梦/摘要提炼的卡片写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteExplicit"><span>你说“记住”的立刻写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteEmotion"><span>情绪强烈的时刻写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteDiary"><span>日记保存后写回（Ombre 会拆桶）</span></label>
+    <p class="hint" id="ombreQueueCount"></p>
+    <p class="hint" id="ombreStatus"></p>
+    <div class="row"><button class="btn soft" id="ombreRetryBtn">重试待写的</button></div>`;
+  panelEls.memory.appendChild(ob);
+  bindOmbreSettings();
   // 私藏卡（数据页，只显示条数）
   const vault=document.createElement("div"); vault.className="card";
   vault.innerHTML=`<h3 class="card-title">幽的私藏</h3>
@@ -1311,6 +1650,31 @@ function numField(key,label,min,max,desc,step=1){
   return `<label class="field"><span>${label}</span>
     <input type="number" id="mem-${key}" min="${min}" max="${max}" step="${step}">
     <p class="hint">${desc}</p></label>`;
+}
+function bindOmbreSettings(){
+  const url=$("#ombreUrl"), token=$("#ombreToken");
+  if(!url) return;
+  url.value=S.ombreUrl||"";
+  url.onchange=async()=>{ S.ombreUrl=url.value.trim(); ombreToolsCache=null; await saveSettings(); renderOmbreStatus(); };
+  token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
+  token.onchange=async()=>{
+    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); toast("令牌存好了，只在这台设备上"); }
+    token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
+  };
+  for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
+    const el=$("#"+key); if(!el) continue;
+    el.checked = key==="ombreAuto" ? !!S.ombreAuto : S[key]!==false;
+    el.onchange=async()=>{ S[key]=el.checked; await saveSettings(); renderOmbreStatus();
+      if(key==="ombreAuto" && el.checked) processOmbreQueue(false).catch(()=>{}); };
+  }
+  $("#ombreTestBtn").onclick=()=>testOmbreConnection();
+  $("#ombreRetryBtn").onclick=async()=>{
+    if(!ombreQueue.length){ toast("没有待写的"); return; }
+    const events=await processOmbreQueue(true);
+    if(events.length) toast(events.map(e=>e.reason).join("；"));
+    else if(ombreStatus) toast(ombreStatus);
+  };
+  renderOmbreStatus();
 }
 function bindDiy(){
   for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize"]){
