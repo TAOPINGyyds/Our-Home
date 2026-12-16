@@ -1,0 +1,19 @@
+{
+  "background_color": "#faf6ec",
+  "description": "七道和幽的聊天小家",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "lang": "zh-CN",
+  "name": "幽 · 我们的家",
+  "scope": ".",
+  "short_name": "幽",
+  "start_url": ".",
+  "theme_color": "#faf6ec"
+}

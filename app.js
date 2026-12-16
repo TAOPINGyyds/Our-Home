@@ -1,0 +1,1366 @@
+"use strict";
+/* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
+   数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const fmtTime = t => new Date(t).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove("hidden"); setTimeout(()=>t.classList.add("hidden"), 3200); }
+
+/* ---------- IndexedDB ---------- */
+let db;
+function openDB(){ return new Promise((res, rej)=>{
+  const r = indexedDB.open("you-home", 3);
+  r.onupgradeneeded = () => { const d=r.result;
+    if(!d.objectStoreNames.contains("messages")) d.createObjectStore("messages",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("memories")) d.createObjectStore("memories",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("diary")) d.createObjectStore("diary",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("kv")) d.createObjectStore("kv",{keyPath:"k"});
+    if(!d.objectStoreNames.contains("chunks")) d.createObjectStore("chunks",{keyPath:"chunkId"});
+    if(!d.objectStoreNames.contains("dreamLogs")) d.createObjectStore("dreamLogs",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("vault")) d.createObjectStore("vault",{keyPath:"id"});
+  };
+  r.onsuccess = ()=>{ db=r.result; res(); };
+  r.onerror = ()=>rej(r.error);
+});}
+function tx(store, mode, fn){ return new Promise((res, rej)=>{
+  const t = db.transaction(store, mode), s = t.objectStore(store);
+  const out = fn(s);
+  t.oncomplete = ()=>res(out && out._v);
+  t.onerror = ()=>rej(t.error);
+  if(out && out.addEventListener) out.addEventListener("success", ()=>{ out._v = out.result; });
+});}
+const dbAll = store => tx(store,"readonly", s=>s.getAll());
+const dbPut = (store,v) => tx(store,"readwrite", s=>s.put(v));
+const dbDel = (store,id) => tx(store,"readwrite", s=>s.delete(id));
+const dbClear = store => tx(store,"readwrite", s=>s.clear());
+async function kvGet(k, dflt){ const v = await tx("kv","readonly", s=>s.get(k)); return v ? v.v : dflt; }
+const kvSet = (k,v) => dbPut("kv",{k,v});
+
+/* ---------- 设置 ---------- */
+const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
+  theme:"auto", fontScale:"standard", nameYou:"幽", nameMe:"七道", avatarYou:"", avatarMe:"",
+  memModel:"", memEvery:20, memAuto:true, writebackMcp:false, summaryAux:true,
+  topK:6, dreamAuto:true, dreamDepth:"light", chunkLimit:3000, cooldownEnabled:true, cooldownHours:2,
+  salienceThreshold:0.05, dreamTriggerChunks:60, growthEveryRounds:50, growthEverySummaries:5,
+  diyFontSize:15, diyLineHeight:1.65, diyBubbleRadius:18, diyMsgGap:22, diyAvatarSize:32,
+  diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
+  embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
+  ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
+  videoUrl:"", videoKey:"", videoModel:"", mcpServers:[] };
+let S = {...DEFAULTS};
+async function loadSettings(){
+  let fromDb = {};
+  try{ fromDb = await kvGet("settings", {}); }catch(_){}
+  let fromLocal = {};
+  try{ fromLocal = JSON.parse(localStorage.getItem("you-home-settings") || "{}"); }catch(_){}
+  // 两份取并集，IndexedDB 为准；哪份丢了另一份还能救回来
+  S = {...DEFAULTS, ...fromLocal, ...fromDb};
+}
+async function saveSettings(){
+  try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){}
+  try{ await kvSet("settings", S); }catch(_){}
+}
+const maskKey = k => k ? "已保存（…"+k.slice(-4)+"）" : "还没填";
+
+/* ---------- 主题 A/B/C ---------- */
+function applyAppearance(){
+  const r=document.documentElement, st=r.style;
+  st.setProperty("--fs-body",(Number(S.diyFontSize)||15)+"px");
+  st.setProperty("--fs-msg",(Number(S.diyFontSize)||15)+"px");
+  st.setProperty("--diy-line-height",S.diyLineHeight||1.65);
+  st.setProperty("--diy-bubble-radius",(Number(S.diyBubbleRadius)||18)+"px");
+  st.setProperty("--diy-msg-gap",(Number(S.diyMsgGap)||22)+"px");
+  st.setProperty("--diy-avatar-size",(Number(S.diyAvatarSize)||32)+"px");
+  st.setProperty("--diy-font",S.diyFont==="serif"?"var(--serif)":S.diyFont==="round"?"'Yuanti SC','PingFang SC',sans-serif":"var(--sans)");
+  if(S.diyAccent){st.setProperty("--accent",S.diyAccent);st.setProperty("--accent-deep",S.diyAccent);}else{st.removeProperty("--accent");st.removeProperty("--accent-deep");}
+  r.dataset.bubble=S.diyBubble||"theme"; r.dataset.showAvatar=S.showAvatar===false?"0":"1"; r.dataset.showTime=S.showTime===false?"0":"1";
+  document.body.style.backgroundImage=S.diyBgImage?`url(${S.diyBgImage})`:"";
+  document.body.style.backgroundSize=S.diyBgImage?"cover":""; document.body.style.backgroundPosition="center";
+  if(S.diyBgColor&&!S.diyBgImage)document.body.style.backgroundColor=S.diyBgColor;else document.body.style.backgroundColor="";
+}
+function applyTheme(){
+  let t = S.theme;
+  if(t === "auto"){ const h = new Date().getHours(); t = (h>=7 && h<19) ? "a" : "c"; }
+  document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.font = S.fontScale || "standard"; applyAppearance();
+  document.querySelector('meta[name="theme-color"]').content =
+    t==="c" ? "#221a15" : t==="b" ? "#ffffff" : "#faf6ec";
+}
+setInterval(applyTheme, 5*60*1000);
+function avatarHTML(who){
+  const src = who==="you" ? S.avatarYou : S.avatarMe;
+  const ch = esc(((who==="you"?S.nameYou:S.nameMe)||"幽").slice(0,1));
+  return src ? `<img src="${src}" alt="">` : ch;
+}
+function renderAvatars(){
+  $("#topAvatar").innerHTML = avatarHTML("you");
+  $("#topName").textContent = S.nameYou || "幽";
+  $("#avatarYouPreview").innerHTML = avatarHTML("you");
+  $("#avatarMePreview").innerHTML = avatarHTML("me");
+}
+async function setAvatar(who, file){
+  if(!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  c.getContext("2d").drawImage(img, (img.naturalWidth-side)/2, (img.naturalHeight-side)/2, side, side, 0, 0, 256, 256);
+  URL.revokeObjectURL(url);
+  if(who==="you") S.avatarYou = c.toDataURL("image/jpeg", .85); else S.avatarMe = c.toDataURL("image/jpeg", .85);
+  await saveSettings(); renderAvatars(); renderMessages(); toast("头像换好了，只存在这台设备上");
+}
+/* 键盘弹起时让输入区跟着走 */
+function fitViewport(){
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  document.documentElement.style.setProperty("--app-height", h + "px");
+  document.body.style.top = (vv ? vv.offsetTop : 0) + "px";
+}
+if(window.visualViewport){ visualViewport.addEventListener("resize", fitViewport); visualViewport.addEventListener("scroll", fitViewport); }
+window.addEventListener("resize", fitViewport); fitViewport();
+$("#themeBtn").onclick = () => {
+  const order = ["auto","a","b","c"];
+  S.theme = order[(order.indexOf(S.theme)+1)%4];
+  $("#setTheme").value = S.theme; saveSettings(); applyTheme();
+  toast("风格：" + {auto:"自动（白天暖纸/晚上夜灯）",a:"A 暖纸信件",b:"B 干净留白",c:"C 安静夜灯"}[S.theme]);
+};
+
+/* ---------- 页签 ---------- */
+$$("#tabbar button").forEach(b => b.onclick = () => {
+  $$("#tabbar button").forEach(x=>x.classList.toggle("active", x===b));
+  $$(".page").forEach(p=>p.classList.toggle("active", p.id==="page-"+b.dataset.page));
+});
+
+/* ---------- 聊天 ---------- */
+let messages = [], pendingAttach = null, sending = false;
+async function loadMessages(){
+  messages = (await dbAll("messages")).sort((a,b)=>a.ts-b.ts);
+  if(!messages.length){
+    const hello = {id:uid(), role:"you", ts:Date.now(),
+      text:"七道，我在。"};
+    messages=[hello]; await dbPut("messages", hello);
+  }
+  renderMessages();
+}
+function recalledHTML(m){
+  if(!m.recalled || !m.recalled.length){
+    return m.recallDiag ? `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}</p></details>` : "";
+  }
+  const d = m.recallDiag || {};
+  return `<details class="recalled"><summary>${esc(S.nameYou||"幽")}这轮想起了什么（${m.recalled.length} 块）</summary>
+    <ul>${m.recalled.map(r=>`<li>${esc(r.title)} <span class="conf">综合分 ${r.score}</span></li>`).join("")}</ul>
+    <p class="diag">召回方式：${esc(d.mode||"")} · 候选 ${d.candidates||0} 块${d.gate!=null?` · 相似度门槛 ${d.gate}${d.calibrated?"（自动校准）":""}`:""}
+    ${(d.injected||[]).map(x=>`<br>注入：${esc(x.title)}（余弦 ${x.cos==null?"—":x.cos} / BM25 ${x.bm25}${x.cooled?" / 冷却降权":""}）`).join("")}
+    ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}</p></details>`;
+}
+function mediaHTML(m){
+  if(!m.media) return "";
+  return m.media.type.startsWith("video")
+    ? `<video src="${m.media.data}" controls playsinline></video>`
+    : `<img src="${m.media.data}" alt="图片">`;
+}
+function renderMessages(){
+  const box = $("#msgList");
+  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=>`
+    <div class="msg ${m.role==="me"?"me":"you"}" data-id="${m.id}">
+      <div class="avatar serif" aria-hidden="true">${avatarHTML(m.role==="me"?"me":"you")}</div>
+      <div class="msg-main">
+      <div class="meta"><span class="who-name">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</span><time>${fmtTime(m.ts)}</time></div>
+      <div class="body">${esc(m.text)}${mediaHTML(m)}</div>
+      ${recalledHTML(m)}
+      <div class="actions">
+        ${m.role==="you"
+          ? `<button data-act="tts"><svg class="ic"><use href="#i-speaker"/></svg>朗读</button>
+             <button data-act="regen"><svg class="ic"><use href="#i-refresh"/></svg>重新回复</button>`
+          : `<button data-act="edit"><svg class="ic"><use href="#i-pen"/></svg>编辑重发</button>`}
+        <button data-act="del"><svg class="ic"><use href="#i-trash"/></svg>删除</button>
+      </div>
+      </div>
+    </div>`).join("");
+  box.scrollTop = box.scrollHeight;
+  box.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = () => msgAction(btn));
+}
+async function msgAction(btn){
+  const id = btn.closest(".msg").dataset.id, m = messages.find(x=>x.id===id);
+  if(!m) return;
+  if(btn.dataset.act==="del"){ messages = messages.filter(x=>x.id!==id); await dbDel("messages",id); renderMessages(); }
+  if(btn.dataset.act==="tts") speak(m.text);
+  if(btn.dataset.act==="edit"){
+    const text = prompt("改好后重新发送（后面的对话会清掉）：", m.text);
+    if(text===null || !text.trim()) return;
+    const idx = messages.indexOf(m);
+    for(const old of messages.slice(idx)) await dbDel("messages", old.id);
+    messages = messages.slice(0, idx);
+    await sendUser(text.trim(), m.media || null);
+  }
+  if(btn.dataset.act==="regen"){
+    const idx = messages.indexOf(m);
+    const prevUser = [...messages.slice(0,idx)].reverse().find(x=>x.role==="me");
+    for(const old of messages.slice(idx)) await dbDel("messages", old.id);
+    messages = messages.slice(0, idx); renderMessages();
+    if(prevUser) await replyFromYou();
+  }
+}
+$("#fileInput").onchange = e => {
+  const f = e.target.files[0]; e.target.value="";
+  if(!f) return;
+  if(f.size > 12*1024*1024){ toast("文件太大了（超过 12MB），本地存不下，换个小一点的"); return; }
+  const r = new FileReader();
+  r.onload = () => { pendingAttach = {type:f.type, name:f.name, data:r.result};
+    const p=$("#attachPreview"); p.classList.remove("hidden");
+    p.innerHTML = (f.type.startsWith("video")?`<video src="${r.result}" muted></video>`:`<img src="${r.result}">`)
+      + `<span>${esc(f.name)}</span><button class="btn soft" id="attachCancel" style="padding:6px 16px">取消</button>`;
+    $("#attachCancel").onclick = ()=>{ pendingAttach=null; p.classList.add("hidden"); p.innerHTML=""; };
+  };
+  r.readAsDataURL(f);
+};
+$("#sendBtn").onclick = submitInput;
+$("#inputBox").addEventListener("keydown", e=>{
+  if(e.key==="Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); submitInput(); }
+});
+$("#inputBox").addEventListener("input", e=>{
+  e.target.style.height="auto"; e.target.style.height=Math.min(e.target.scrollHeight,130)+"px";
+});
+async function submitInput(){
+  const text = $("#inputBox").value.trim();
+  if((!text && !pendingAttach) || sending) return;
+  $("#inputBox").value=""; $("#inputBox").style.height="auto";
+  const media = pendingAttach; pendingAttach=null;
+  $("#attachPreview").classList.add("hidden"); $("#attachPreview").innerHTML="";
+  await sendUser(text, media);
+}
+async function sendUser(text, media){
+  const m = {id:uid(), role:"me", text, media, ts:Date.now()};
+  messages.push(m); await dbPut("messages", m); renderMessages();
+  await replyFromYou();
+}
+function historyForApi(recall){
+  const hist = messages.slice(-40).map(m=>({
+    role: m.role==="me" ? "user" : "assistant",
+    content: m.text || (m.media ? (m.media.type.startsWith("video") ? "[发了一个视频]" : "[发了一张图片]") : "") }))
+    .filter(m=>m.content);
+  const blocks = [];
+  if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
+  if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
+  if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
+  const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded).slice(0,20);
+  if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
+  if(recall && recall.injection) blocks.push(recall.injection);
+  blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
+  if(blocks.length)
+    return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
+            {role:"assistant", content:"嗯，我都记着。"}, ...hist];
+  return hist;
+}
+async function replyFromYou(){
+  if(sending) return; sending = true; $("#sendBtn").disabled = true;
+  const draft = {id:uid(), role:"you", text:"", ts:Date.now()};
+  let recall = {selected:[], diag:{}, injection:""};
+  try{ recall = await recallMemories(); }catch(_){}
+  draft.recalled = recall.selected; draft.recallDiag = recall.diag;
+  messages.push(draft); renderMessages();
+  const bodyEl = () => document.querySelector(`.msg[data-id="${draft.id}"] .body`);
+  if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
+  try{
+    const full = S.gatewayUrl ? await streamFromGateway(recall, t=>{ draft.text=t; if(bodyEl()) bodyEl().textContent=stripPrivateForDisplay(t); scrollChat(); })
+                              : await demoReply(t=>{ draft.text=t; if(bodyEl()) bodyEl().textContent=stripPrivateForDisplay(t); scrollChat(); });
+    const sealed = await extractAndSealPrivate(full || "");
+    draft.text = sealed || "（幽没有回复，检查一下网关设置）";
+  }catch(err){
+    draft.text = friendlyError(err);
+  }
+  await dbPut("messages", draft); renderMessages();
+  sending = false; $("#sendBtn").disabled = false;
+  renderPalaceStats();
+  memState.roundsSinceGrowth=(memState.roundsSinceGrowth||0)+1; saveMemState().catch(()=>{});
+  if(memState.roundsSinceGrowth>=(Number(S.growthEveryRounds)||50)){memState.roundsSinceGrowth=0; updateGrowth().catch(()=>{});}
+  ingestNewMessages(false).then(()=>maybeAutoDream()).catch(()=>{});
+  if(S.summaryAux !== false && S.memAuto && pendingMessages().length >= (Number(S.memEvery)||20))
+    organizeMemory(false).catch(()=>{});
+}
+function scrollChat(){ const b=$("#msgList"); b.scrollTop=b.scrollHeight; }
+function friendlyError(err){
+  const msg = String(err && err.message || err);
+  if(/Failed to fetch|NetworkError|Load failed/i.test(msg))
+    return "连不上网关。常见原因：地址填错了、网关没开，或者网关不允许网页直接访问（CORS）。检查「设置」里的网关地址，或在网关那边放行这个页面。";
+  return "出错了：" + msg;
+}
+async function demoReply(onText){
+  const last = [...messages].reverse().find(m=>m.role==="me");
+  const lines = [
+    "嗯，我在听。",
+    last && last.text ? `你说「${last.text.slice(0,40)}」，我记在心里了。` : "你发的我看到了。",
+    "演示回复。连上网关后，我就能真的跟你说话了。"
+  ];
+  let out = "";
+  for(const line of lines){ for(const ch of line){ out+=ch; onText(out); await sleep(24); } out+="\n"; onText(out); await sleep(260); }
+  return out.trim();
+}
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+
+/* 流式连接现有网关（只连不动） */
+async function streamFromGateway(recalled, onText){
+  const base = S.gatewayUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
+  const isAnthropic = S.format === "anthropic";
+  const url = base + (isAnthropic ? "/v1/messages" : "/v1/chat/completions");
+  const headers = {"Content-Type":"application/json"};
+  let payload;
+  if(isAnthropic){
+    if(S.gatewayKey) headers["x-api-key"] = S.gatewayKey;
+    headers["anthropic-version"] = "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+    payload = {model:S.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled)};
+  }else{
+    if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
+    payload = {model:S.model||"default", stream:true, messages:historyForApi(recalled)};
+  }
+  const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
+  if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
+  const reader = resp.body.getReader(), dec = new TextDecoder();
+  let buf="", out="";
+  while(true){
+    const {done, value} = await reader.read(); if(done) break;
+    buf += dec.decode(value, {stream:true});
+    const parts = buf.split("\n"); buf = parts.pop();
+    for(const line of parts){
+      const s = line.trim(); if(!s.startsWith("data:")) continue;
+      const data = s.slice(5).trim(); if(data==="[DONE]") continue;
+      try{
+        const j = JSON.parse(data);
+        const delta = isAnthropic
+          ? (j.delta && (j.delta.text || j.delta.thinking) || "")
+          : (j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content || "");
+        if(delta){ out += delta; onText(out); }
+      }catch(_){/* 忽略心跳行 */}
+    }
+  }
+  return out;
+}
+
+/* ---------- 语音：朗读 TTS + 输入识别 ---------- */
+async function speak(text){
+  if(!text) return;
+  if(S.ttsMode === "external" && S.ttsUrl){
+    try{
+      toast("正在生成语音…");
+      const base = S.ttsUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
+      const resp = await fetch(base + "/v1/audio/speech", {method:"POST",
+        headers:{"Content-Type":"application/json", ...(S.ttsKey?{"Authorization":"Bearer "+S.ttsKey}:{})},
+        body:JSON.stringify({model:S.ttsModel||"tts-1", voice:S.ttsVoice||"alloy", input:text.slice(0,2000)})});
+      if(!resp.ok) throw new Error("TTS 接口返回 " + resp.status);
+      const url = URL.createObjectURL(await resp.blob());
+      await new Audio(url).play(); return;
+    }catch(e){ toast(friendlyError(e) + " 先用浏览器语音代替。"); }
+  }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "zh-CN"; u.rate = 0.98;
+  const v = speechSynthesis.getVoices().find(v=>v.lang.startsWith("zh"));
+  if(v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+$("#micBtn").onclick = () => {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!Rec){ toast("这个浏览器不支持语音输入，换 Chrome 试试"); return; }
+  const r = new Rec(); r.lang = "zh-CN"; r.interimResults = true;
+  r.onresult = e => { $("#inputBox").value = [...e.results].map(x=>x[0].transcript).join(""); };
+  r.onerror = () => toast("没听清，再试一次");
+  r.start(); toast("在听，你说吧…");
+};
+
+/* ---------- 记忆 ---------- */
+let memories = [];
+async function loadMemories(){ memories = (await dbAll("memories")).sort((a,b)=>b.ts-a.ts); }
+$("#memImport").onchange = async e => {
+  let n = 0;
+  for(const f of e.target.files){
+    const raw = await f.text();
+    let title = f.name.replace(/\.(md|markdown|txt)$/i,""), body = raw, tags = [];
+    const fm = raw.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+    if(fm){
+      body = fm[2].trim();
+      const t = fm[1].match(/^(?:title|name):\s*(.+)$/m); if(t) title = t[1].trim();
+      const tg = fm[1].match(/^tags:\s*\[?([^\]\n]+)\]?$/m);
+      if(tg) tags = tg[1].split(",").map(s=>s.trim().replace(/^["']|["']$/g,"")).filter(Boolean);
+    }
+    const m = {id:uid(), title, body, tags, source:f.name, ts:Date.now()};
+    memories.unshift(m); await dbPut("memories", m); n++;
+  }
+  e.target.value="";
+  // 导入的旧记忆同时织成碎片进向量库（salience 固定0.6）
+  for(const m of memories.filter(x=>memKind(x)==="imported")){
+    const cid = "imported:" + m.id;
+    if(chunks.some(c=>c.chunkId===cid)) continue;
+    const c = {chunkId:cid, sourceType:"imported", text:m.title+"\n"+m.body,
+      embedText:m.title+"\n"+m.body.slice(0,600), labels:m.tags||[], msgIds:[],
+      msgIdStart:"", msgIdEnd:"", tsStart:m.ts, tsEnd:m.ts, salience:0.6,
+      vec:"", dims:0, model:"", pinned:false, validity:"active", supersededBy:"",
+      lastSurfaced:0, surfaceCount:0, consolidated:true, createdAt:Date.now(), textHash:cid};
+    chunks.unshift(c); await dbPut("chunks", c);
+  }
+  if(embedConfigured()){ try{ await embedChunks(chunks.filter(c=>!c.vec)); }catch(_){} }
+  renderPalace(); toast(`导入了 ${n} 条旧记忆，已织进记忆碎片`);
+};
+
+/* ---------- 向量记忆：原文分块 → 向量库 → 混合召回 → 做梦固化 ----------
+参考 Nuojiji 向量模式的设计参数（见 research 报告），代码自写。
+摘要/事实抽取只是辅助层，向量碎片才是主记忆。 */
+const MC = window.MemCore;
+let chunks = [], dreamLogs = [];
+let persona = {workingMemory:"", stance:"", imprint:"", updatedAt:0};
+let memState = {cursorTs:0, lastRun:0, lastNote:"",
+ingestCursorMsgId:"", ingestCursorTs:0, dreamCursorTs:0,
+recentInjected:[], lastDreamAt:0};
+async function loadMemState(){
+try{ memState = {...memState,...(await kvGet("memState", {}))};}catch(_){}
+try{ persona = {...persona,...(await kvGet("persona", {}))};}catch(_){}
+}
+async function saveMemState(){ try{ await kvSet("memState", memState);}catch(_){}}
+async function savePersona(){ try{ await kvSet("persona", persona);}catch(_){}}
+async function loadChunks(){
+chunks = (await dbAll("chunks")).sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
+dreamLogs = (await dbAll("dreamLogs")).sort((a,b)=>b.ts-a.ts);
+}
+const embedConfigured = () =>!!(S.embedUrl && S.embedKey && S.embedModel);
+function pendingMessages(){ return messages.filter(m=>m.ts > (memState.cursorTs||0) && m.text);}
+function unconsolidatedChunks(){ return chunks.filter(c=>!c.consolidated);}
+
+/* ----- embedding 接口：批量32、超时、重试、归一化 ----- */
+async function embedBatch(texts, isQuery){
+const base = S.embedUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
+const out = [];
+for(let i=0;i<texts.length;i+=32){
+const slice = texts.slice(i,i+32);
+const tries = isQuery? 2: 5;
+let lastErr;
+for(let attempt=0; attempt<tries; attempt++){
+try{
+const ctl = new AbortController();
+const timer = setTimeout(()=>ctl.abort(), isQuery? 3000: 15000);
+const resp = await fetch(base + "/v1/embeddings", {method:"POST", signal:ctl.signal,
+headers:{"Content-Type":"application/json", "Authorization":"Bearer "+S.embedKey},
+body:JSON.stringify({model:S.embedModel, input:slice})});
+clearTimeout(timer);
+if(!resp.ok) throw new Error("向量接口返回 " + resp.status);
+const j = await resp.json();
+const rows = [...(j.data||[])].sort((a,b)=>(a.index||0)-(b.index||0));
+if(rows.length!== slice.length) throw new Error("向量接口返回条数不对");
+out.push(...rows.map(r=>MC.normalizeVec(r.embedding)));
+lastErr = null; break;
+}catch(e){ lastErr = e; if(attempt < tries-1) await sleep(600 * Math.pow(2,attempt));}
+}
+if(lastErr) throw lastErr;
+}
+return out;
+}
+async function embedChunks(list){
+if(!embedConfigured() ||!list.length) return 0;
+const vecs = await embedBatch(list.map(c=>c.embedText || c.text), false);
+for(let i=0;i<list.length;i++){
+list[i].vec = MC.vecToB64(vecs[i]);
+list[i].dims = vecs[i].length;
+list[i].model = S.embedModel;
+await dbPut("chunks", list[i]);
+}
+return list.length;
+}
+
+/* ----- 摄入：增量游标、新料<240字先攒着、确定性去重 ----- */
+let ingesting = false;
+async function ingestNewMessages(force){
+if(ingesting) return {added:0, held:0};
+const cursorIdx = memState.ingestCursorMsgId
+? messages.findIndex(m=>m.id===memState.ingestCursorMsgId): -1;
+let fresh = cursorIdx >= 0? messages.slice(cursorIdx+1)
+: messages.filter(m=>m.ts > (memState.ingestCursorTs||0));
+fresh = fresh.filter(m=>!MC.isFillerMessage(m));
+const freshChars = fresh.reduce((a,m)=>a+String(m.text||"").length,0);
+if(!fresh.length) return {added:0, held:0};
+if(!force && freshChars < 240) return {added:0, held:freshChars};
+ingesting = true;
+try{
+// 带上游标前2条做重叠上下文，分块器内部再切
+const ctxStart = Math.max(0, (cursorIdx>=0?cursorIdx+1:messages.length-fresh.length) - 2);
+const made = MC.chunkMessages(messages.slice(ctxStart),
+{nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online"});
+const existing = new Set(chunks.map(c=>c.chunkId));
+const novel = made.filter(c=>!existing.has(c.chunkId) && c.salience > (Number(S.salienceThreshold) ?? 0.05))
+.map(c=>({...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
+supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
+createdAt:Date.now(), textHash:c.chunkId}));
+for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
+if(novel.length && embedConfigured()){
+try{ await embedChunks(novel);}
+catch(e){ toast("碎片存好了，但向量化失败：" + friendlyError(e));}
+}
+memState.ingestCursorMsgId = fresh[fresh.length-1].id;
+memState.ingestCursorTs = fresh[fresh.length-1].ts;
+await saveMemState();
+await capacityCleanup();
+renderPalace();
+return {added:novel.length, held:0};
+}finally{ ingesting = false;}
+}
+async function backfillHistory(){
+toast("正在把已有聊天记录织进记忆碎片…");
+memState.ingestCursorMsgId = ""; memState.ingestCursorTs = 0;
+await saveMemState();
+// 分批400条、保留6条重叠上下文
+let added = 0;
+for(let i=0;i<messages.length;i+=400){
+const slice = messages.slice(Math.max(0,i-6), i+400);
+const made = MC.chunkMessages(slice,
+{nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online"});
+const existing = new Set(chunks.map(c=>c.chunkId));
+const novel = made.filter(c=>!existing.has(c.chunkId) && c.salience > (Number(S.salienceThreshold) ?? 0.05))
+.map(c=>({...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
+supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
+createdAt:Date.now(), textHash:c.chunkId}));
+for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
+added += novel.length;
+if(novel.length && embedConfigured()){
+try{ await embedChunks(novel);}catch(e){ toast("向量化中断：" + friendlyError(e)); break;}
+}
+}
+const last = messages[messages.length-1];
+if(last){ memState.ingestCursorMsgId = last.id; memState.ingestCursorTs = last.ts; await saveMemState();}
+await capacityCleanup(); renderPalace();
+toast(added? `补织完成，新增 ${added} 块记忆碎片`: "没有新的碎片可补织");
+}
+async function embedMissing(){
+if(!embedConfigured()){ toast("先在设置里填向量接口地址、钥匙和模型"); return;}
+const missing = chunks.filter(c=>!c.vec);
+if(!missing.length){ toast("所有碎片都已经向量化了"); return;}
+toast(`正在给 ${missing.length} 块碎片向量化…`);
+try{ const n = await embedChunks(missing); renderPalace(); toast(`向量化完成：${n} 块`);}
+catch(e){ toast("向量化失败：" + friendlyError(e));}
+}
+async function capacityCleanup(){
+const remove = MC.planCapacityCleanup(chunks, Date.now(), Number(S.chunkLimit)||3000, Math.floor((Number(S.chunkLimit)||3000)*0.9));
+for(const id of remove){ await dbDel("chunks", id);}
+if(remove.length) chunks = chunks.filter(c=>!remove.includes(c.chunkId));
+return remove.length;
+}
+
+/* ----- 混合召回：余弦+BM25、门槛自校准、冷却、诊断 ----- */
+let queryVecCache = new Map();
+async function recallMemories(){
+const now = Date.now();
+const recent = messages.filter(m=>m.text).slice(-4);
+const lastUser = [...messages].reverse().find(m=>m.role==="me" && m.text);
+const diag = {mode: embedConfigured()? "向量+BM25": "BM25（向量模式未启用）",
+candidates:0, gate:null, injected:[], rejected:[], note:""};
+if(!lastUser ||!chunks.length){ diag.note = chunks.length? "没有可召回的用户消息": "记忆碎片还是空的，聊几句后会自动织入"; return {selected:[], diag, injection:""};}
+let query = lastUser.text.slice(0,500);
+const aux = recent.filter(m=>m!==lastUser).map(m=>m.text).join(" ");
+if(aux) query = (query + " " + aux).slice(0,500);
+const hotIds = new Set(messages.slice(-40).map(m=>m.id));
+const pool = chunks.filter(c=>c.validity!=="superseded" || c.pinned);
+diag.candidates = pool.length;
+const bm25 = MC.bm25Scores(query, pool.map(c=>c.text));
+let cosines = pool.map(()=>null), gateInfo = {gate:0.4, sigma:0.1, irrelevant:0.25};
+if(embedConfigured()){
+try{
+let qv = queryVecCache.get(query);
+if(!qv){
+[qv] = await embedBatch([query], true);
+queryVecCache.set(query, qv);
+if(queryVecCache.size > 16) queryVecCache.delete(queryVecCache.keys().next().value);
+}
+cosines = pool.map(c=>{
+if(!c.vec) return null;
+const v = MC.b64ToVec(c.vec);
+return v.length === qv.length? MC.cosineVec(qv, v): null;
+});
+const valid = cosines.filter(c=>c!=null);
+gateInfo = MC.calibrateGate(valid);
+diag.gate = Math.round(gateInfo.gate*100)/100;
+diag.calibrated = gateInfo.calibrated;
+diag.skippedDims = cosines.filter(c=>c==null).length;
+if(!valid.length) diag.mode = "BM25（碎片还没向量化）";
+}catch(e){
+diag.mode = "BM25（向量接口没响应，已退回）";
+diag.note = friendlyError(e);
+}
+}
+const scored = pool.map((c,i)=>{
+if((c.msgIds||[]).some(id=>hotIds.has(id)) &&!c.pinned)
+return {c, score:0, passed:false, reason:"已在当前上下文里"};
+const r = MC.combinedScore(
+{id:c.chunkId, cos:cosines[i], bm25:bm25[i], salience:c.salience,
+pinned:c.pinned, tsEnd:c.tsEnd, lastSurfaced:c.lastSurfaced, text:c.text},
+{gate:gateInfo.gate, sigma:gateInfo.sigma, irrelevant:gateInfo.irrelevant,
+query, now, recentInjected:memState.recentInjected||[], cooldownEnabled:S.cooldownEnabled!==false, cooldownHours:Number(S.cooldownHours)||2});
+return {c, cos:cosines[i], bm25:bm25[i],...r};
+});
+const passed = scored.filter(x=>x.passed).sort((a,b)=>b.score-a.score);
+const topK = MC.clamp(Number(S.topK)||6, 1, 12);
+const floor = passed.length? passed[0].score * 0.4: 0;
+const selected = [];
+for(const x of passed){
+if(selected.length >= topK){ diag.rejected.push({title:chunkTitle(x.c), reason:"超过本轮上限"}); continue;}
+if(x.score < floor){ diag.rejected.push({title:chunkTitle(x.c), reason:"低于相对地板40%"}); continue;}
+const dup = selected.some(s=>{
+const a = x.c.vec? MC.b64ToVec(x.c.vec): null;
+const b = s.c.vec? MC.b64ToVec(s.c.vec): null;
+return (a && b && a.length===b.length && MC.cosineVec(a,b) > 0.9)
+|| x.c.text.includes(s.c.text.slice(0,60)) || s.c.text.includes(x.c.text.slice(0,60));
+});
+if(dup){ diag.rejected.push({title:chunkTitle(x.c), reason:"与已选碎片近重复"}); continue;}
+selected.push(x);
+}
+for(const x of scored.filter(x=>!x.passed).slice(0,6))
+diag.rejected.push({title:chunkTitle(x.c), reason:x.reason});
+// 回写浮现记录 + 冷却名单
+for(const x of selected){
+x.c.lastSurfaced = now; x.c.surfaceCount = (x.c.surfaceCount||0) + 1;
+await dbPut("chunks", x.c);
+diag.injected.push({title:chunkTitle(x.c), score:Math.round(x.score*100)/100,
+cos:x.cos==null?null:Math.round(x.cos*100)/100, bm25:Math.round((x.bm25||0)*10)/10,
+cooled:!!x.cooled});
+}
+memState.recentInjected = [...selected.map(x=>x.c.chunkId),
+...(memState.recentInjected||[])].slice(0,8);
+await saveMemState();
+const injection = MC.formatInjection(selected.map(x=>x.c), now);
+return {selected:selected.map(x=>({id:x.c.chunkId, title:chunkTitle(x.c),
+body:x.c.text.slice(0,220), score:Math.round(x.score*100)/100})), diag, injection};
+}
+function chunkTitle(c){
+const first = String(c.text||"").split("\n").find(l=>l.trim() &&!l.startsWith("[")) || "记忆碎片";
+return first.replace(/^[^：]{1,8}：/,"").slice(0,36);
+}
+
+/* ----- 做梦固化 ----- */
+let dreaming = false;
+async function dreamConsolidate(manual){
+if(dreaming) return;
+if(!S.gatewayUrl){ if(manual) toast("做梦需要模型：先在设置里连上网关。没有模型我不假装做梦。"); return;}
+const depth = S.dreamDepth === "deep"? "deep": "light";
+const maxChunks = depth==="deep"? 60: 24, maxChars = depth==="deep"? 16000: 8000;
+const material = unconsolidatedChunks()
+.sort((a,b)=>(a.tsStart||0)-(b.tsStart||0)).slice(0, maxChunks);
+let chars = 0; const picked = [];
+for(const c of material){ if(chars + c.text.length > maxChars && picked.length>=3) break; picked.push(c); chars += c.text.length;}
+if(picked.length < 3){ if(manual) toast("未固化的碎片还太少（少于3块），多聊聊再做梦"); return;}
+dreaming = true;
+if($("#pipelineHint")) $("#pipelineHint").textContent = `幽在做梦整理 ${picked.length} 块碎片…`;
+try{
+const prompt = "你是"+(S.nameYou||"幽")+"的记忆固化过程。阅读下面的对话碎片，只输出 JSON，不要解释。格式："
++ '{"workingMemory":"≤200字，我们走到哪了，推进旧状态不要重写","stance":"≤120字，你现在的态度",'
++ '"cards":[{"title":"记忆卡片标题","body":"保留情感质地的卡片正文","tags":[]}],'
++ '"insights":[{"text":"必须跨多份材料才成立的领悟","evidence":"依据哪几段"}],'
++ '"prospective":[{"text":"挂念或约定"}],'
++ '"superseded":["被新材料推翻的旧事实关键词"],"growth":[{"text":"25-60字第一人称细微变化","kind":"关系或自我"}]}'
++ "\n卡片0-4张，领悟0-2条（单件不算领悟），挂念≤3条。"
++ "\n旧的工作记忆：" + (persona.workingMemory || "（无）")
++ "\n\n碎片：\n" + picked.map((c,i)=>`${c.text}`).join("\n\n");
+const raw = await callModelOnce(prompt);
+const match = raw.match(/\{[\s\S]*\}/);
+const r = JSON.parse(match? match[0]: raw);
+const now = Date.now();
+if(r.workingMemory) persona.workingMemory = String(r.workingMemory).slice(0,200);
+if(r.stance) persona.stance = String(r.stance).slice(0,120);
+persona.updatedAt = now; await savePersona();
+let cards = 0, insights = 0, todos = 0, superseded = 0;
+for(const card of (r.cards||[]).slice(0,4)){
+const m = {id:uid(), kind:"summary", source:"consolidation",
+title:String(card.title||"梦境卡片").slice(0,40), body:String(card.body||""),
+tags:["梦境",...(card.tags||[])], ts:now, importance:4};
+memories.unshift(m); await dbPut("memories", m); cards++;
+}
+for(const ins of (r.insights||[]).slice(0,2)){
+const m = {id:uid(), kind:"fact", origin:"dream", timeless:true,
+title:String(ins.text||"").slice(0,40), body:String(ins.text||""),
+evidence:String(ins.evidence||""), confidence:.8, tags:["领悟"], ts:now, importance:4};
+memories.unshift(m); await dbPut("memories", m); insights++;
+}
+for(const t of (r.prospective||[]).slice(0,3)){
+const m = {id:uid(), kind:"todo", title:String(t.text||t).slice(0,40),
+body:String(t.text||t), tags:["挂念"], ts:now, importance:4};
+memories.unshift(m); await dbPut("memories", m); todos++;
+}
+const materialText = picked.map(c=>c.text).join("\n");
+for(const kw of (r.superseded||[])){
+if(superseded >= 8 ||!kw ||!materialText.includes(kw)) continue;
+for(const c of chunks){
+if(superseded >= 8) break;
+if(c.consolidated && c.validity!=="superseded" &&!c.pinned && c.text.includes(kw)){
+c.validity = "superseded"; c.supersededBy = "dream:"+now;
+await dbPut("chunks", c); superseded++;
+}
+}
+}
+for(const g of (r.growth||[]).slice(0,3)) await addGrowth(g.text, g.kind);
+for(const c of picked){ c.consolidated = true; await dbPut("chunks", c);}
+memState.dreamCursorTs = Math.max(...picked.map(c=>c.tsEnd||0), memState.dreamCursorTs||0);
+memState.lastDreamAt = now; await saveMemState();
+const log = {id:uid(), ts:now, depth, read:picked.length, cards, insights, todos, superseded,
+note:`读了${picked.length}块碎片，产出卡片${cards}、领悟${insights}、挂念${todos}、取代旧碎片${superseded}`};
+dreamLogs.unshift(log); await dbPut("dreamLogs", log);
+for(const old of dreamLogs.slice(30)){ await dbDel("dreamLogs", old.id);}
+dreamLogs = dreamLogs.slice(0,30);
+renderPalace();
+if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦完成：" + log.note;
+if(manual) toast("做梦整理完成");
+if(S.writebackMcp) writebackToOmbre(memories.slice(0,cards+insights+todos)).catch(()=>{});
+}catch(e){
+if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦失败：" + friendlyError(e) + " 碎片还在，没丢。";
+if(manual) toast("做梦失败，碎片还在");
+}finally{ dreaming = false;}
+}
+async function maybeAutoDream(){
+if(S.dreamAuto === false) return;
+if(unconsolidatedChunks().length >= (Number(S.dreamTriggerChunks)||60) && Date.now() - (memState.lastDreamAt||0) > 6*3600*1000)
+dreamConsolidate(false).catch(()=>{});
+}
+
+/* ----- 辅助层：摘要/事实抽取（可关，不喧宾夺主） ----- */
+function memKind(m){ return m.kind || "imported";}
+async function callModelOnce(prompt){
+const base = S.gatewayUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
+const model = S.memModel || S.model || "default";
+const isAnthropic = S.format === "anthropic";
+const headers = {"Content-Type":"application/json"};
+let url, payload;
+if(isAnthropic){
+if(S.gatewayKey) headers["x-api-key"] = S.gatewayKey;
+headers["anthropic-version"] = "2023-06-01";
+headers["anthropic-dangerous-direct-browser-access"] = "true";
+url = base + "/v1/messages";
+payload = {model, max_tokens:3000, messages:[{role:"user", content:prompt}]};
+}else{
+if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
+url = base + "/v1/chat/completions";
+payload = {model, messages:[{role:"user", content:prompt}]};
+}
+const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
+if(!resp.ok) throw new Error("模型返回 " + resp.status);
+const j = await resp.json();
+return isAnthropic? (j.content||[]).map(c=>c.text||"").join(""): (j.choices?.[0]?.message?.content || "");
+}
+let organizing = false;
+async function organizeMemory(manual){
+if(organizing) return;
+if(S.summaryAux === false){ if(manual) toast("摘要辅助层已在设置里关闭"); return;}
+if(!S.gatewayUrl){ if(manual) toast("摘要整理需要模型：先连网关。向量碎片不受影响。"); return;}
+const batch = pendingMessages();
+if(batch.length < 6){ if(manual) toast("新对话还太少，攒一攒再整理摘要"); return;}
+organizing = true;
+try{
+const convo = batch.map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))+"："+m.text).join("\n");
+const prompt = "你是记忆整理员。把下面对话整理成 JSON，只输出 JSON。格式："
++ '{"summary":"小摘要，保留情绪线索与关系关键时刻","facts":[{"text":"永久事实","confidence":0.9,"evidence":"证据原话","tags":[],"importance":3}],"todos":[{"text":"挂念或约定","tags":[]}],"emotion":"情感标签","tags":[]}'
++ "\n\n对话：\n" + convo;
+const raw = await callModelOnce(prompt);
+const match = raw.match(/\{[\s\S]*\}/);
+const result = JSON.parse(match? match[0]: raw);
+const now = Date.now(), added = [];
+const add = async m => { memories.unshift(m); await dbPut("memories", m); added.push(m);};
+if(result.summary) await add({id:uid(), kind:"summary", title:"摘要 · "+fmtTime(now),
+body:result.summary, tags:[...(result.tags||[]), result.emotion].filter(Boolean), ts:now, importance:3});
+for(const f of result.facts||[]){
+const exist = memories.find(m=>memKind(m)==="fact" && m.body===String(f.text||""));
+if(exist){
+exist.evidenceList = [...(exist.evidenceList||[]), f.evidence||""].slice(-10);
+exist.confidence = Math.min(1, 0.5 + 0.15 * exist.evidenceList.length);
+await dbPut("memories", exist);
+}else await add({id:uid(), kind:"fact", title:String(f.text||"").slice(0,40),
+body:String(f.text||""), evidence:f.evidence||"", evidenceList:[f.evidence||""],
+confidence:Math.min(1,Math.max(0,Number(f.confidence)||.65)),
+tags:f.tags||[], importance:Number(f.importance)||3, ts:now});
+}
+for(const t of result.todos||[]) await add({id:uid(), kind:"todo",
+title:String(t.text||t).slice(0,40), body:String(t.text||t), tags:t.tags||[], ts:now, importance:4});
+memState.cursorTs = batch[batch.length-1].ts;
+memState.lastRun = now; memState.lastNote = "摘要辅助层已整理";
+memState.summariesSinceGrowth=(memState.summariesSinceGrowth||0)+1;
+if(memState.summariesSinceGrowth>=(Number(S.growthEverySummaries)||5)){memState.summariesSinceGrowth=0; updateGrowth().catch(()=>{});}
+await saveMemState(); renderPalace();
+if(manual) toast("摘要整理好了");
+}catch(e){ if(manual) toast("摘要整理失败：" + friendlyError(e));}
+finally{ organizing = false;}
+}
+async function writebackToOmbre(added){
+const server = S.mcpServers[0];
+if(!server ||!added.length) return;
+await mcpSession(server);
+const r = await mcpCall(server, "tools/list", {});
+const tool = ((r && r.tools) || []).find(t=>/remember|memory|hold|store|write|save/i.test(t.name));
+if(!tool){ toast("MCP 服务器上没找到写记忆的工具，本地记忆已保存"); return;}
+for(const m of added)
+await mcpCall(server, "tools/call", {name:tool.name,
+arguments:{content:m.title+"："+m.body, title:m.title, tags:m.tags||[]}});
+toast("已通过 MCP 写回 Ombre");
+}
+
+/* ----- 记忆宫殿 ----- */
+let palaceTab = "fragments";
+function renderMemories(){ renderPalace();}
+function renderPipeline(){ renderPalaceStats();}
+function renderPalaceStats(){
+const facts = memories.filter(m=>memKind(m)==="fact" &&!m.superseded);
+if($("#statChunks")) $("#statChunks").textContent = chunks.length;
+if($("#statVec")) $("#statVec").textContent = chunks.filter(c=>c.vec).length;
+if($("#statUncons")) $("#statUncons").textContent = unconsolidatedChunks().length;
+if($("#statFacts")) $("#statFacts").textContent = facts.length;
+if($("#vectorHint")) $("#vectorHint").textContent = embedConfigured()
+? `向量模式已启用（${S.embedModel}）：${chunks.filter(c=>c.vec).length}/${chunks.length} 块已向量化。`
+: "向量模式未启用：去设置填向量接口（地址/钥匙/模型）后，碎片会被向量化；现在先用关键词 BM25 想起，不假装。";
+if($("#cursorHint")) $("#cursorHint").textContent =
+`摄入进度：${memState.ingestCursorTs? "已织入到 "+fmtTime(memState.ingestCursorTs)+" 的对话": "还没开始织入"}`
++ ` · 未固化碎片 ${unconsolidatedChunks().length} 块${unconsolidatedChunks().length>=(Number(S.dreamTriggerChunks)||60)?"（够做梦了）":""}`;
+}
+function renderPalace(){
+renderPalaceStats();
+const box = $("#palaceBody"); if(!box) return;
+$$("#palaceTabs button").forEach(b=>b.classList.toggle("active", b.dataset.tab===palaceTab));
+const q = ($("#memSearch")? $("#memSearch").value.trim().toLowerCase(): "");
+if(palaceTab === "fragments"){
+const list = chunks.filter(c=>!q || c.text.toLowerCase().includes(q)).slice(0,100);
+box.innerHTML = list.length? list.map(chunkHTML).join("")
+: `<div class="empty">还没有记忆碎片。聊几句会自动织入，或点「补织历史」把已有记录织进来。</div>`;
+bindChunks(box);
+}else if(palaceTab === "chronicle"){
+const list = memories.filter(m=>memKind(m)==="summary" && (!q || (m.title+m.body).toLowerCase().includes(q)));
+box.innerHTML = list.length? list.map(memItemHTML).join("")
+: `<div class="empty">还没有摘要编年。这是辅助层，设置里可以关。</div>`;
+bindMemItems(box);
+}else if(palaceTab === "facts"){
+const list = memories.filter(m=>["fact","todo","insight"].includes(memKind(m))
+&& (!q || (m.title+m.body).toLowerCase().includes(q)));
+box.innerHTML = list.length? list.map(memItemHTML).join("")
+: `<div class="empty">还没有事实与挂念。做梦固化和摘要整理会往这里添。</div>`;
+bindMemItems(box);
+}else if(palaceTab === "imprint"){
+box.innerHTML = `
+${personaFieldHTML("workingMemory","工作记忆 · 我们走到哪了")}
+${personaFieldHTML("stance","立场 · 他现在的态度")}
+${personaFieldHTML("imprint","内心印记 · 他眼中的你")}
+<p class="hint">这些是幽的主观状态，做梦时会推进更新，你也能直接改。改完点保存。</p>`;
+$$("[data-persona-save]").forEach(b=>b.onclick = async ()=>{
+const key = b.dataset.personaSave;
+persona[key] = $("#persona-"+key).value.trim();
+persona.updatedAt = Date.now(); await savePersona(); toast("存好了");
+});
+}else if(palaceTab === "growth"){
+const list = memories.filter(m=>memKind(m)==="growth" && (!q || (m.title+m.body).toLowerCase().includes(q)));
+box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有成长轨迹。做梦时，或聊够轮数后，幽会留下细微变化。</div>`)
++ `<p class="hint">向量碎片是主记忆；摘要是辅助编年层，可在设置里关。成长轨迹主要随做梦更新。</p>`;
+bindMemItems(box);
+}else if(palaceTab === "dreams"){
+box.innerHTML = (dreamLogs.length? dreamLogs.map(d=>`
+<div class="item"><h4>${d.depth==="deep"?"深梦":"浅梦"} · ${fmtTime(d.ts)}</h4>
+<p>${esc(d.note||"")}</p>
+<div class="tags"><span class="tag-chip">读 ${d.read} 块</span><span class="tag-chip">卡片 ${d.cards}</span>
+<span class="tag-chip">领悟 ${d.insights}</span><span class="tag-chip">挂念 ${d.todos}</span>
+<span class="tag-chip">取代 ${d.superseded}</span></div></div>`).join("")
+: `<div class="empty">还没做过梦。未固化碎片积到 60 块会自动做梦，也可以现在手动运行。</div>`)
++ `<div class="row"><button class="btn primary" id="dreamNowBtn">现在做梦整理</button></div>`;
+const btn = $("#dreamNowBtn"); if(btn) btn.onclick = ()=>dreamConsolidate(true);
+}
+}
+function personaFieldHTML(key, label){
+return `<div class="card"><h3 class="card-title">${label}</h3>
+<textarea id="persona-${key}" rows="4" placeholder="还没有，做梦后会出现，你也可以自己写">${esc(persona[key]||"")}</textarea>
+<div class="row"><button class="btn soft" data-persona-save="${key}">保存</button></div></div>`;
+}
+function chunkHTML(c){
+const label = {online:"手机聊天",imported:"旧记忆",summary:"摘要"}[c.sourceType] || c.sourceType;
+return `<div class="item chunk" data-chunk="${esc(c.chunkId)}">
+<h4>${esc(chunkTitle(c))}</h4><p>${esc(c.text)}</p>
+<div class="tags">
+<span class="tag-chip">${label}</span>
+<span class="tag-chip">显著度 ${Math.round((c.salience||0)*100)}%</span>
+<span class="tag-chip">想起 ${c.surfaceCount||0} 次</span>
+${c.vec?'<span class="tag-chip">已向量化</span>':'<span class="tag-chip">未向量化</span>'}
+${c.pinned?'<span class="tag-chip">置顶</span>':""}
+${c.validity==="superseded"?'<span class="tag-chip">已被取代</span>':""}
+${c.consolidated?'<span class="tag-chip">已固化</span>':'<span class="tag-chip">未固化</span>'}
+</div>
+<div class="when">${fmtTime(c.tsStart||c.createdAt||Date.now())}</div>
+<div class="chunk-actions">
+<button data-ca="pin">${c.pinned?"取消置顶":"置顶"}</button>
+<button data-ca="sal-down">显著度−</button>
+<button data-ca="sal-up">显著度＋</button>
+<button data-ca="edit">编辑</button>
+<button data-ca="del">删除</button>
+</div></div>`;
+}
+function bindChunks(root){
+root.querySelectorAll("[data-ca]").forEach(btn => btn.onclick = async ev => {
+ev.stopPropagation();
+const id = btn.closest(".chunk").dataset.chunk;
+const c = chunks.find(x=>x.chunkId===id); if(!c) return;
+const act = btn.dataset.ca;
+if(act==="pin"){ c.pinned =!c.pinned; await dbPut("chunks", c);}
+if(act==="sal-up" || act==="sal-down"){
+c.salience = MC.clamp((c.salience||0) + (act==="sal-up"?0.15:-0.15), 0, 1);
+await dbPut("chunks", c);
+}
+if(act==="del"){
+if(!confirm("删掉这块记忆碎片吗？")) return;
+chunks = chunks.filter(x=>x.chunkId!==id); await dbDel("chunks", id);
+}
+if(act==="edit"){
+const text = prompt("编辑这块碎片（保存后会重新向量化）：", c.text);
+if(text===null ||!text.trim()) return;
+c.text = text.trim(); c.embedText = text.trim(); c.salience = MC.salienceOf(c.text);
+c.vec = ""; await dbPut("chunks", c);
+if(embedConfigured()){ try{ await embedChunks([c]);}catch(e){ toast("重新向量化失败："+friendlyError(e));}}
+}
+renderPalace();
+});
+}
+function memItemHTML(m){
+const kindName = {summary:"摘要",fact:"事实",todo:"挂念",insight:"领悟",growth:"成长轨迹",imported:"旧记忆"}[memKind(m)] || "记忆";
+return `<div class="item" data-id="${m.id}"><h4>${esc(m.title)}</h4><p>${esc(m.body)}</p>
+<div class="tags"><span class="tag-chip">${kindName}</span>
+${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
+${m.confidence!=null?`<span class="tag-chip">置信度 ${Math.round(m.confidence*100)}%</span>`:""}
+${m.superseded?'<span class="tag-chip">已过期</span>':""}</div>
+<div class="when">${fmtTime(m.ts)}</div></div>`;
+}
+function bindMemItems(root){
+if(!root) return;
+root.querySelectorAll(".item[data-id]").forEach(el => el.onclick = () => {
+const m = memories.find(x=>x.id===el.dataset.id); if(!m) return;
+showModal(`<h3>${esc(m.title)}</h3><p class="hint">${fmtTime(m.ts)}${m.source?" · 来自 "+esc(m.source):""}</p>
+<label class="field"><span>内容（可改）</span><textarea id="memEditBody" rows="6">${esc(m.body)}</textarea></label>
+${m.evidence?`<p class="hint">证据原话：「${esc(m.evidence)}」</p>`:""}
+<div class="row"><button class="btn primary" id="memSave">保存修改</button>
+<button class="btn danger" id="memDel">删掉这条</button></div>`);
+$("#memSave").onclick = async ()=>{ m.body = $("#memEditBody").value; await dbPut("memories", m); closeModal(); renderPalace();};
+$("#memDel").onclick = async ()=>{ memories=memories.filter(x=>x.id!==m.id); await dbDel("memories",m.id); closeModal(); renderPalace();};
+});
+}
+
+/* ---------- 日记 ---------- */
+let diary = [];
+async function loadDiary(){ diary = (await dbAll("diary")).sort((a,b)=>b.ts-a.ts); renderDiary(); }
+function renderDiary(){
+  $("#diaryList").innerHTML = diary.length ? diary.map(d=>`
+    <div class="item" data-id="${d.id}"><h4>${esc(d.title||"无题")}</h4>
+    <p>${esc(d.body)}</p>
+    <div class="tags"><span class="tag-chip">${d.kind==="letter"?"信":"日记"}</span></div>
+    <div class="when">${fmtTime(d.ts)}</div></div>`).join("")
+    : `<div class="empty">还没有日记。写下第一篇，或者等幽以后自己写。</div>`;
+  $$("#diaryList .item").forEach(el => el.onclick = () => editDiary(diary.find(x=>x.id===el.dataset.id)));
+}
+$("#diaryNew").onclick = () => editDiary(null);
+function editDiary(d){
+  showModal(`<h3>${d?"编辑":"写一篇"}</h3>
+    <label class="field"><span>类型</span><select id="dKind"><option value="diary">日记</option><option value="letter">信</option></select></label>
+    <label class="field"><span>标题</span><input id="dTitle" value="${esc(d?.title||"")}"></label>
+    <label class="field"><span>内容</span><textarea id="dBody" rows="10">${esc(d?.body||"")}</textarea></label>
+    <div class="row"><button class="btn primary" id="dSave">保存</button>
+    ${d?'<button class="btn danger" id="dDel">删除</button>':""}</div>`);
+  $("#dKind").value = d?.kind || "diary";
+  $("#dSave").onclick = async ()=>{
+    const v = {id:d?.id||uid(), kind:$("#dKind").value, title:$("#dTitle").value.trim(),
+               body:$("#dBody").value, ts:d?.ts||Date.now()};
+    diary = [v, ...diary.filter(x=>x.id!==v.id)];
+    await dbPut("diary", v); closeModal(); renderDiary(); toast("存好了");
+  };
+  if(d) $("#dDel").onclick = async ()=>{ diary=diary.filter(x=>x.id!==d.id); await dbDel("diary",d.id); closeModal(); renderDiary(); };
+}
+
+/* ---------- MCP 客户端骨架（JSON-RPC over HTTP） ---------- */
+let mcpSeq = 0;
+async function mcpCall(server, method, params){
+  const resp = await fetch(server.url, {method:"POST",
+    headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
+             ...(server.token?{"Authorization":"Bearer "+server.token}:{})},
+    body:JSON.stringify({jsonrpc:"2.0", id:++mcpSeq, method, params:params||{}})});
+  if(!resp.ok) throw new Error("MCP 服务器返回 " + resp.status);
+  const text = await resp.text();
+  let j;
+  try{ j = JSON.parse(text); }
+  catch(_){ const line = text.split("\n").find(l=>l.startsWith("data:"));
+            if(!line) throw new Error("看不懂 MCP 服务器的回复");
+            j = JSON.parse(line.slice(5)); }
+  if(j.error) throw new Error("MCP 出错：" + (j.error.message || JSON.stringify(j.error)));
+  return j.result;
+}
+async function mcpSession(server){
+  await mcpCall(server, "initialize", {protocolVersion:"2024-11-05", capabilities:{},
+    clientInfo:{name:"you-home", version:"0.1"}});
+}
+function currentMcpServer(){
+  const i = Number($("#mcpServerSel").value || 0);
+  return S.mcpServers[i] || null;
+}
+function renderMcpServers(){
+  $("#mcpServerSel").innerHTML = S.mcpServers.map((s,i)=>`<option value="${i}">${esc(s.name)}</option>`).join("");
+  $("#mcpHint").textContent = S.mcpServers.length
+    ? "选一个服务器，看看它有哪些工具，或直接调用。" : "还没配置 MCP 服务器，去「设置」里添加。";
+  $("#mcpServerList").innerHTML = S.mcpServers.map((s,i)=>`
+    <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · token ${maskKey(s.token)}</p>
+    <div class="row"><button class="btn danger" data-mcp-del="${i}">删除</button></div></div>`).join("");
+  $$("[data-mcp-del]").forEach(b => b.onclick = async ()=>{
+    S.mcpServers.splice(Number(b.dataset.mcpDel),1); await saveSettings(); renderMcpServers();
+  });
+}
+$("#mcpAdd").onclick = async ()=>{
+  const name=$("#mcpName").value.trim(), url=$("#mcpUrl").value.trim(), token=$("#mcpToken").value.trim();
+  if(!name || !url){ toast("名称和地址都要填"); return; }
+  S.mcpServers.push({name,url,token}); await saveSettings();
+  $("#mcpName").value=$("#mcpUrl").value=$("#mcpToken").value="";
+  renderMcpServers(); toast("MCP 服务器加好了");
+};
+$("#mcpListTools").onclick = async ()=>{
+  const server = currentMcpServer();
+  if(!server){ toast("先去设置里添加 MCP 服务器"); return; }
+  $("#mcpTools").innerHTML = "连接中…";
+  try{
+    await mcpSession(server);
+    const r = await mcpCall(server, "tools/list", {});
+    const tools = (r && r.tools) || [];
+    $("#mcpTools").innerHTML = tools.length
+      ? tools.map(t=>`<button data-tool="${esc(t.name)}" title="${esc(t.description||"")}">${esc(t.name)}</button>`).join("")
+      : "这个服务器没有公布工具";
+    $$("#mcpTools button").forEach(b => b.onclick = ()=>{ $("#mcpToolName").value = b.dataset.tool; });
+  }catch(e){ $("#mcpTools").innerHTML=""; toast(friendlyError(e)); }
+};
+$("#mcpCall").onclick = async ()=>{
+  const server = currentMcpServer(), name = $("#mcpToolName").value.trim();
+  if(!server || !name){ toast("先选服务器、填工具名"); return; }
+  let args = {};
+  try{ args = JSON.parse($("#mcpToolArgs").value.trim() || "{}"); }
+  catch(_){ toast("参数不是正确的 JSON，检查一下括号和引号"); return; }
+  const box = $("#mcpResult"); box.classList.remove("hidden"); box.textContent = "调用中…";
+  try{
+    await mcpSession(server);
+    const r = await mcpCall(server, "tools/call", {name, arguments:args});
+    const text = r && r.content ? r.content.map(c=>c.text||"").join("\n") : JSON.stringify(r,null,2);
+    box.textContent = text || "（没有返回内容）";
+  }catch(e){ box.textContent = friendlyError(e); }
+};
+
+/* ---------- 设置绑定 ---------- */
+function bindSettings(){
+  const map = [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
+    ["#setTheme","theme"],["#setTtsMode","ttsMode"],["#setTtsUrl","ttsUrl"],
+    ["#setTtsModel","ttsModel"],["#setTtsVoice","ttsVoice"],
+    ["#setVideoUrl","videoUrl"],["#setVideoModel","videoModel"],
+    ["#setNameYou","nameYou"],["#setNameMe","nameMe"],["#setFontScale","fontScale"],
+    ["#setMemModel","memModel"],["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"],["#setDreamDepth","dreamDepth"]];
+  for(const [sel,key] of map){
+    $(sel).value = S[key] ?? "";
+    $(sel).onchange = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus(); };
+  }
+  const secrets = [["#setGatewayKey","gatewayKey"],["#setTtsKey","ttsKey"],["#setVideoKey","videoKey"],["#setEmbedKey","embedKey"]];
+  for(const [sel,key] of secrets){
+    $(sel).value = "";
+    $(sel).placeholder = maskKey(S[key]) + "（填新的会覆盖）";
+    $(sel).onchange = async e=>{
+      if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); toast("钥匙存好了，只在这台设备上"); }
+      e.target.value=""; e.target.placeholder = maskKey(S[key]) + "（填新的会覆盖）"; updateStatus();
+    };
+  }
+  $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
+  $("#setMemEvery").value = S.memEvery || 20;
+  $("#setMemEvery").onchange = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
+  $("#setMemAuto").checked = !!S.memAuto;
+  $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
+  $("#setTopK").value = S.topK || 6;
+  $("#setTopK").onchange = async e=>{ S.topK = Math.min(12, Math.max(1, Number(e.target.value)||6)); await saveSettings(); };
+  $("#setEmbedDims").value = S.embedDims || 1024;
+  $("#setEmbedDims").onchange = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
+  $("#setDreamAuto").checked = S.dreamAuto !== false;
+  $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
+  $("#setSummaryAux").checked = S.summaryAux !== false;
+  $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
+  $("#setWriteback").checked = !!S.writebackMcp;
+  $("#setWriteback").onchange = async e=>{ S.writebackMcp = e.target.checked; await saveSettings(); };
+  $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
+  $("#avatarMeInput").onchange = e=>setAvatar("me", e.target.files[0]);
+  $("#avatarYouReset").onclick = async ()=>{ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); };
+  $("#avatarMeReset").onclick = async ()=>{ S.avatarMe=""; await saveSettings(); renderAvatars(); renderMessages(); };
+  renderAvatars();
+  $("#ttsExternal").style.display = S.ttsMode==="external" ? "" : "none";
+  $("#setTtsMode").addEventListener("change", e=>{
+    $("#ttsExternal").style.display = e.target.value==="external" ? "" : "none";
+  });
+}
+function updateStatus(){
+  $("#statusText").textContent = S.gatewayUrl
+    ? "已连网关 · " + (S.model || "默认模型") : "演示模式 · 还没连上网关";
+  $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
+}
+$("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
+  <p class="full">第一版还没做视频通话，这里先占个位置，不假装能用。</p>
+  <p class="full">以后接的时候有两条路：一是浏览器自带的 WebRTC（免费、点对点，需要一个小小的牵线服务）；二是接第三方视频服务（省事，但要花钱）。等你们想好了再选。</p>
+  <p class="full">现在能用的：聊天里点「＋」发视频，幽能看到你发的视频文件；视频生成接口的配置位置在设置里留好了。</p>`);
+
+/* ---------- 备份 ---------- */
+$("#exportBtn").onclick = async ()=>{
+  const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
+    messages, memories, diary, chunks, dreamLogs, persona, memState,
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"",
+              mcpServers:S.mcpServers.map(s=>({...s, token:""}))}};
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  a.download = "you-home-backup.json"; a.click();
+  toast("备份导出了（不含钥匙，安全）");
+};
+$("#importBackup").onchange = async e=>{
+  try{
+    const data = JSON.parse(await e.target.files[0].text());
+    for(const m of data.messages||[]) await dbPut("messages", m);
+    for(const m of data.memories||[]) await dbPut("memories", m);
+    for(const d of data.diary||[]) await dbPut("diary", d);
+    for(const c of data.chunks||[]) await dbPut("chunks", c);
+    for(const d of data.dreamLogs||[]) await dbPut("dreamLogs", d);
+    if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
+    if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
+    await loadMemState(); await loadChunks();
+  await loadMessages(); await loadMemories(); await loadDiary();
+  renderPalace(); updateStorageStatus();
+  ingestNewMessages(false).catch(()=>{});
+  updateStorageStatus();
+    toast("备份导入好了");
+  }catch(_){ toast("这个文件读不了，确认是导出的备份文件"); }
+  e.target.value="";
+};
+$("#clearBtn").onclick = async ()=>{
+  if(!confirm("真的清空这台设备上的聊天、记忆和日记吗？清空前建议先导出备份。")) return;
+  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault"]) await dbClear(s); chunks=[]; dreamLogs=[]; persona={workingMemory:"",stance:"",imprint:"",updatedAt:0}; await savePersona();
+  memState = {cursorTs:0,lastRun:0,lastNote:"",ingestCursorMsgId:"",ingestCursorTs:0,dreamCursorTs:0,recentInjected:[],lastDreamAt:0}; await saveMemState();
+  await loadMemState(); await loadChunks();
+  await loadMessages(); await loadMemories(); await loadDiary();
+  renderPalace(); updateStorageStatus();
+  ingestNewMessages(false).catch(()=>{}); toast("已清空");
+};
+
+/* ---------- 弹窗 ---------- */
+function showModal(html){ $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
+function closeModal(){ $("#modal").classList.add("hidden"); }
+$("#modalClose").onclick = closeModal;
+$("#modal").onclick = e=>{ if(e.target.id==="modal") closeModal(); };
+
+/* ---------- 存储状态 ---------- */
+async function updateStorageStatus(){
+  const el = $("#storageStatus");
+  if(location.protocol === "file:") $("#fileHint").classList.remove("hidden");
+  let persisted = false, usageText = "";
+  try{
+    if(navigator.storage && navigator.storage.persist){
+      persisted = await navigator.storage.persisted();
+      if(!persisted) persisted = await navigator.storage.persist();
+    }
+    if(navigator.storage && navigator.storage.estimate){
+      const est = await navigator.storage.estimate();
+      if(est && est.usage != null)
+        usageText = `现在大约占用 ${(est.usage/1024/1024).toFixed(1)} MB。`;
+    }
+  }catch(_){}
+  el.textContent = (persisted
+    ? "存储状态：浏览器已答应长期保留这个页面的数据，不会随便清掉。"
+    : "存储状态：浏览器还没承诺长期保留，空间紧张时可能清掉这个页面的数据，所以备份尤其重要。")
+    + usageText;
+}
+
+$("#organizeBtn").onclick = ()=>organizeMemory(true);
+$("#dreamBtn").onclick = ()=>dreamConsolidate(true);
+$("#backfillBtn").onclick = ()=>backfillHistory();
+$("#embedMissingBtn").onclick = ()=>embedMissing();
+$$("#palaceTabs button").forEach(b=>b.onclick=()=>{ palaceTab=b.dataset.tab; renderPalace(); });
+$("#memSearch").oninput = ()=>renderPalace();
+
+
+/* ---------- 成长轨迹 ---------- */
+async function addGrowth(text, kind){
+  text=String(text||"").trim().slice(0,120); if(!text) return;
+  const m={id:uid(),kind:"growth",title:text.slice(0,40),body:text,tags:[kind==="自我"?"自我":"关系"],ts:Date.now(),importance:3};
+  memories.unshift(m); await dbPut("memories",m);
+  const growth=memories.filter(x=>memKind(x)==="growth");
+  for(const old of growth.slice(80)){ memories=memories.filter(x=>x.id!==old.id); await dbDel("memories",old.id); }
+}
+async function updateGrowth(){
+  if(!S.gatewayUrl) return;
+  const recent=messages.filter(m=>m.text).slice(-30).map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))+"："+m.text).join("\n");
+  const old=memories.filter(m=>memKind(m)==="growth").slice(0,10).map(m=>m.body).join("\n");
+  const raw=await callModelOnce("你是"+(S.nameYou||"幽")+"。只输出JSON：{\"growth\":[{\"text\":\"25-60字第一人称，只记细微变化，不改核心人设\",\"kind\":\"关系或自我\"}]}。最多2条，没有真变化就空数组。\n已有轨迹：\n"+old+"\n\n最近对话：\n"+recent);
+  const match=raw.match(/\{[\s\S]*\}/); const r=JSON.parse(match?match[0]:raw);
+  for(const g of (r.growth||[]).slice(0,2)) await addGrowth(g.text,g.kind);
+  renderPalace();
+}
+
+/* ---------- 幽的私藏：加密封存，界面永不显示正文 ---------- */
+function stripPrivateForDisplay(t){
+  return String(t||"").replace(/\[\[私藏[:：][\s\S]*?(\]\]|$)/g,"").trimEnd();
+}
+async function vaultKey(){
+  let key=await kvGet("vaultKey",null);
+  if(!key){
+    key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+    await kvSet("vaultKey",key);
+  }
+  return key;
+}
+const b64buf=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+async function extractAndSealPrivate(text){
+  const notes=[...String(text||"").matchAll(/\[\[私藏[:：]([\s\S]*?)\]\]/g)].map(m=>m[1].trim()).filter(Boolean);
+  const clean=stripPrivateForDisplay(text);
+  for(const note of notes){
+    try{
+      const key=await vaultKey();
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(note));
+      await dbPut("vault",{id:uid(),ts:Date.now(),iv:b64buf(iv),cipher:b64buf(cipher)});
+    }catch(_){/* 封存失败也不把正文显示出来 */}
+  }
+  if(notes.length) renderVaultCount();
+  return clean;
+}
+async function renderVaultCount(){
+  const el=$("#vaultCount"); if(!el) return;
+  try{ const all=await dbAll("vault"); el.textContent=`私藏 · 已封存 ${all.length} 条`; }
+  catch(_){ el.textContent="私藏 · 已封存"; }
+}
+
+/* ---------- 设置子页 + DIY 外观 ---------- */
+function setupSettingsLayout(){
+  const page=$("#page-settings"); if(!page||page.dataset.layoutDone) return; page.dataset.layoutDone="1";
+  const cards=[...page.querySelectorAll(":scope > .card")];
+  const layout=document.createElement("div"); layout.className="settings-layout";
+  const nav=document.createElement("nav"); nav.className="settings-nav"; nav.setAttribute("aria-label","设置分类");
+  const panels=document.createElement("div"); panels.className="settings-panels";
+  const defs=[["appearance","外观"],["api","API 设置"],["memory","记忆设置"],["voice","语音与视频"],["data","数据与备份"],["about","关于"]];
+  const panelEls={};
+  for(const [id,label] of defs){
+    const b=document.createElement("button"); b.textContent=label; b.dataset.panel=id;
+    b.onclick=()=>{ nav.querySelectorAll("button").forEach(x=>x.classList.toggle("active",x===b));
+      Object.values(panelEls).forEach(p=>p.classList.toggle("active",p.dataset.panel===id)); };
+    nav.appendChild(b);
+    const p=document.createElement("div"); p.className="settings-panel"; p.dataset.panel=id;
+    panelEls[id]=p; panels.appendChild(p);
+  }
+  nav.firstChild.classList.add("active"); panels.firstChild.classList.add("active");
+  const route=title=>{
+    if(/样子|外观/.test(title))return"appearance";
+    if(/向量记忆/.test(title))return"memory";
+    if(/网关|MCP/.test(title))return"api";
+    if(/语音|视频/.test(title))return"voice";
+    if(/数据|备份/.test(title))return"data";
+    return"about";
+  };
+  for(const card of cards){
+    const title=(card.querySelector(".card-title")?.textContent||"").trim();
+    panelEls[route(title)].appendChild(card);
+  }
+  // DIY 外观卡
+  const diy=document.createElement("div"); diy.className="card";
+  diy.innerHTML=`<h3 class="card-title">自己调样子</h3>
+    ${rangeField("diyFontSize","字号",13,18,.5,"px")}
+    ${rangeField("diyLineHeight","行高",1.4,2,.05,"")}
+    ${rangeField("diyBubbleRadius","气泡圆角",6,28,1,"px")}
+    ${rangeField("diyMsgGap","消息间距",10,36,1,"px")}
+    ${rangeField("diyAvatarSize","头像大小",24,48,1,"px")}
+    <label class="field"><span>字体</span><select id="diyFont">
+      <option value="system">系统字体</option><option value="serif">衬线</option><option value="round">圆体</option></select></label>
+    <label class="field"><span>气泡样式</span><select id="diyBubble">
+      <option value="theme">跟随风格</option><option value="capsule">胶囊</option>
+      <option value="soft">弱气泡</option><option value="plain">无气泡</option></select></label>
+    <label class="field"><span>强调色</span><div class="swatches" id="accentSwatches"></div></label>
+    <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
+    <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
+    <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
+    <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
+    <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>`;
+  panelEls.appearance.appendChild(diy);
+  // 记忆可调项卡
+  const mem=document.createElement("div"); mem.className="card";
+  mem.innerHTML=`<h3 class="card-title">记忆怎么记、怎么想起</h3>
+    ${numField("chunkLimit","最多留多少块碎片",200,10000,"超过后先清最淡、最旧的，置顶的不清。")}
+    ${numField("topK2","一次最多想起几块",1,12,"聊一轮时，幽最多带几块旧碎片进脑子。")}
+    <label class="check-field"><input type="checkbox" id="cooldownEnabled"><span>刚想起过的先歇一歇</span></label>
+    ${numField("cooldownHours","歇多久（小时）",0,48,"这段时间里同一块碎片不容易再被想起，你问“还记得吗”时例外。")}
+    ${numField("salienceThreshold","多淡的碎片不收",0,0.6,"数字越大，只收越重要的。默认 0.05。",0.01)}
+    ${numField("dreamTriggerChunks","攒多少块做一次梦",10,300,"未整理的碎片攒到这个数，幽会做梦固化。")}
+    ${numField("growthEveryRounds","聊多少轮更新成长轨迹",10,500,"也可以随做梦更新。")}
+    ${numField("growthEverySummaries","整理几次摘要更新成长轨迹",1,50,"摘要只是辅助编年层，可关。")}`;
+  panelEls.memory.appendChild(mem);
+  // 私藏卡（数据页，只显示条数）
+  const vault=document.createElement("div"); vault.className="card";
+  vault.innerHTML=`<h3 class="card-title">幽的私藏</h3>
+    <p class="hint" id="vaultCount">私藏 · 已封存</p>
+    <p class="hint">这里放幽不想说出口的内心话。内容加密封存，这个界面永远不显示正文，也不进备份。你可以整箱删掉，但看不了。本地版靠加密和不显示；手机在你手里时没法做到绝对不可见，真正的绝对私密要等以后由服务端保管钥匙。</p>
+    <div class="row"><button class="btn danger" id="vaultClear">整箱删除私藏</button></div>`;
+  panelEls.data.appendChild(vault);
+  const about=document.createElement("div"); about.className="card";
+  about.innerHTML=`<h3 class="card-title">关于</h3><p class="hint">幽的新家。向量碎片是主记忆，摘要是辅助编年层；成长轨迹主要随做梦更新。数据存在这台设备上。</p>`;
+  panelEls.about.appendChild(about);
+  page.appendChild(layout); layout.append(nav,panels);
+  bindDiy(); bindMemorySettings(); renderVaultCount();
+  const vc=$("#vaultClear"); if(vc) vc.onclick=async()=>{
+    if(!confirm("整箱删除幽的私藏吗？删了找不回来。"))return;
+    await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount(); toast("私藏已整箱删除");
+  };
+}
+function rangeField(key,label,min,max,step,unit){
+  return `<label class="field"><span>${label}</span><div class="range-row">
+    <input type="range" id="diy-${key}" min="${min}" max="${max}" step="${step}">
+    <output id="diy-${key}-out"></output></div></label>`;
+}
+function numField(key,label,min,max,desc,step=1){
+  return `<label class="field"><span>${label}</span>
+    <input type="number" id="mem-${key}" min="${min}" max="${max}" step="${step}">
+    <p class="hint">${desc}</p></label>`;
+}
+function bindDiy(){
+  for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize"]){
+    const el=$("#diy-"+key), out=$("#diy-"+key+"-out"); if(!el)continue;
+    el.value=S[key]; out.textContent=S[key];
+    el.oninput=async()=>{ S[key]=Number(el.value); out.textContent=el.value; applyAppearance(); await saveSettings(); };
+  }
+  const font=$("#diyFont"), bubble=$("#diyBubble");
+  font.value=S.diyFont||"system"; bubble.value=S.diyBubble||"theme";
+  font.onchange=async()=>{S.diyFont=font.value;applyAppearance();await saveSettings();};
+  bubble.onchange=async()=>{S.diyBubble=bubble.value;applyAppearance();await saveSettings();};
+  const colors=["","#bf6b45","#8a6d4b","#5f7263","#6b7f9e","#9e6b7f","#333333","#d9a05b"];
+  const sw=$("#accentSwatches");
+  sw.innerHTML=colors.map(c=>`<button class="swatch ${S.diyAccent===c?"active":""}" data-color="${c}" title="${c||"跟随风格"}" style="background:${c||"linear-gradient(135deg,#faf6ec 50%,#221a15 50%)"}"></button>`).join("");
+  sw.querySelectorAll(".swatch").forEach(b=>b.onclick=async()=>{S.diyAccent=b.dataset.color;applyAppearance();await saveSettings();bindDiy();});
+  const pick=$("#diyBgColorPick"); pick.value=S.diyBgColor||"#faf6ec";
+  pick.onchange=async()=>{S.diyBgColor=pick.value;S.diyBgImage="";applyAppearance();await saveSettings();};
+  $("#diyBgImageInput").onchange=e=>{
+    const f=e.target.files[0]; if(!f)return;
+    if(f.size>3*1024*1024){toast("背景图太大了，换一张 3MB 以内的");return;}
+    const r=new FileReader(); r.onload=async()=>{S.diyBgImage=r.result;applyAppearance();await saveSettings();};
+    r.readAsDataURL(f);
+  };
+  $("#diyBgReset").onclick=async()=>{S.diyBgColor="";S.diyBgImage="";applyAppearance();await saveSettings();};
+  const sa=$("#showAvatar"), st=$("#showTime");
+  sa.checked=S.showAvatar!==false; st.checked=S.showTime!==false;
+  sa.onchange=async()=>{S.showAvatar=sa.checked;applyAppearance();await saveSettings();};
+  st.onchange=async()=>{S.showTime=st.checked;applyAppearance();await saveSettings();};
+}
+function bindMemorySettings(){
+  const map={chunkLimit:"chunkLimit",topK2:"topK",cooldownHours:"cooldownHours",
+    salienceThreshold:"salienceThreshold",dreamTriggerChunks:"dreamTriggerChunks",
+    growthEveryRounds:"growthEveryRounds",growthEverySummaries:"growthEverySummaries"};
+  for(const [id,key] of Object.entries(map)){
+    const el=$("#mem-"+id); if(!el)continue; el.value=S[key];
+    el.onchange=async()=>{ S[key]=Number(el.value); await saveSettings();
+      const old=$("#setTopK"); if(old&&key==="topK")old.value=S.topK; };
+  }
+  const cd=$("#cooldownEnabled"); cd.checked=S.cooldownEnabled!==false;
+  cd.onchange=async()=>{S.cooldownEnabled=cd.checked;await saveSettings();};
+}
+
+/* ---------- 启动 ---------- */
+(async ()=>{
+  await openDB(); await loadSettings();
+  applyTheme(); bindSettings(); setupSettingsLayout(); updateStatus(); renderMcpServers();
+  await loadMemState(); await loadChunks();
+  await loadMessages(); await loadMemories(); await loadDiary();
+  renderPalace(); updateStorageStatus();
+  ingestNewMessages(false).catch(()=>{});
+  if("serviceWorker" in navigator && location.protocol.startsWith("http"))
+    navigator.serviceWorker.register("sw.js").catch(()=>{});
+})();

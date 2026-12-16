@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="a">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf6ec">
+<title>幽 · 我们的家</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 线条图标库（统一 1.7 线宽） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18c1.2 0 1.8-.9 1.8-1.8 0-.8-.6-1.4-.6-2.2 0-.9.7-1.6 1.7-1.6H17a4 4 0 0 0 4-4c0-4.6-4-8.4-9-8.4Z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M4.5 20h15"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 8l5-5 5 5M4.5 20h15"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5.6-3.7l-3 3 1 2.6 2.6 1a4 4 0 0 1-5.2 4.4L7 22.3a2.1 2.1 0 0 1-3-3l8.5-8.5a4 4 0 0 1 2-4.3Z"/></symbol>
+  </defs>
+</svg>
+
+<header id="topbar">
+  <div class="who">
+    <div class="avatar serif" id="topAvatar" aria-hidden="true">幽</div>
+    <div class="who-text">
+      <div class="name serif" id="topName">幽</div>
+      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">演示模式 · 还没连上网关</span></div>
+    </div>
+  </div>
+  <button id="themeBtn" class="theme-btn" title="切换风格" aria-label="切换风格">
+    <svg class="ic"><use href="#i-palette"/></svg><span>风格</span>
+  </button>
+</header>
+
+<main id="pages">
+  <!-- 聊天 -->
+  <section id="page-chat" class="page active">
+    <div id="msgList" aria-live="polite"></div>
+    <div id="composerWrap">
+      <div id="attachPreview" class="hidden"></div>
+      <div id="composer">
+        <label class="round-btn" title="发图片或视频" aria-label="发图片或视频">
+          <svg class="ic"><use href="#i-plus"/></svg>
+          <input id="fileInput" type="file" accept="image/*,video/*" hidden>
+        </label>
+        <button id="micBtn" class="round-btn" title="语音输入" aria-label="语音输入">
+          <svg class="ic"><use href="#i-mic"/></svg>
+        </button>
+        <textarea id="inputBox" rows="1" placeholder="想对幽说什么…"></textarea>
+        <button id="sendBtn" class="send-btn" title="发送" aria-label="发送">
+          <svg class="ic"><use href="#i-send"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 记忆 -->
+  <section id="page-memory" class="page">
+    <div class="page-head">
+      <h2 class="serif">记忆</h2>
+      
+      <div class="card pipeline">
+        <h3 class="card-title">向量记忆</h3>
+        <div class="stats">
+          <div><strong id="statChunks">0</strong><span>记忆碎片</span></div>
+          <div><strong id="statVec">0</strong><span>已向量化</span></div>
+          <div><strong id="statUncons">0</strong><span>未固化</span></div>
+          <div><strong id="statFacts">0</strong><span>永久事实</span></div>
+        </div>
+        <p class="hint" id="vectorHint"></p>
+        <p class="hint" id="cursorHint"></p>
+        <div class="row">
+          <button class="btn primary" id="backfillBtn">补织历史</button>
+          <button class="btn soft" id="embedMissingBtn">向量化未处理的碎片</button>
+          <button class="btn soft" id="dreamBtn">做梦整理</button>
+          <button class="btn soft" id="organizeBtn">整理摘要（辅助）</button>
+        </div>
+        <p class="hint" id="pipelineHint"></p>
+      </div>
+      <nav id="palaceTabs" class="palace-tabs" aria-label="记忆宫殿">
+        <button data-tab="fragments" class="active">碎片</button>
+        <button data-tab="chronicle">编年</button>
+        <button data-tab="facts">事实与挂念</button>
+        <button data-tab="imprint">印记</button>
+        <button data-tab="dreams">梦境</button>
+        <button data-tab="growth">成长轨迹</button>
+      </nav>
+      <div class="search-row">
+        <div class="search-box">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input id="memSearch" type="search" placeholder="搜记忆…">
+        </div>
+        <label class="btn soft">
+          <svg class="ic sm"><use href="#i-upload"/></svg>导入旧记忆
+          <input id="memImport" type="file" accept=".md,.markdown,.txt" multiple hidden>
+        </label>
+      </div>
+      <div class="card">
+        <h3 class="card-title"><svg class="ic sm"><use href="#i-tool"/></svg>连 Ombre 查记忆（MCP）</h3>
+        <p class="hint" id="mcpHint">还没配置 MCP 服务器，去「设置」里添加。</p>
+        <div class="row">
+          <select id="mcpServerSel" aria-label="选择 MCP 服务器"></select>
+          <button class="btn soft" id="mcpListTools">看看有哪些工具</button>
+        </div>
+        <div id="mcpTools" class="tool-list"></div>
+        <label class="field"><span>工具名</span>
+          <input id="mcpToolName" placeholder="如 breath_search">
+        </label>
+        <label class="field"><span>参数（JSON）</span>
+          <textarea id="mcpToolArgs" rows="2" placeholder='如 {"query":"薄荷"}'></textarea>
+        </label>
+        <button class="btn primary" id="mcpCall">调用</button>
+        <pre id="mcpResult" class="result hidden"></pre>
+      </div>
+    </div>
+    <div id="palaceBody" class="list"></div>
+  </section>
+
+  <!-- 日记 -->
+  <section id="page-diary" class="page">
+    <div class="page-head">
+      <h2 class="serif">日记</h2>
+      <button class="btn primary" id="diaryNew">
+        <svg class="ic sm"><use href="#i-pen"/></svg>写一篇
+      </button>
+    </div>
+    <div id="diaryList" class="list"></div>
+  </section>
+
+  <!-- 设置 -->
+  <section id="page-settings" class="page">
+    <div class="page-head">
+      <h2 class="serif">设置</h2>
+    </div>
+
+    
+    <div class="card">
+      <h3 class="card-title">你们的样子</h3>
+      <div class="avatar-row">
+        <div class="avatar-edit">
+          <div class="avatar big serif" id="avatarYouPreview">幽</div>
+          <div class="avatar-actions">
+            <label class="btn soft">换幽的头像<input id="avatarYouInput" type="file" accept="image/*" hidden></label>
+            <button class="btn soft" id="avatarYouReset">恢复默认</button>
+          </div>
+        </div>
+        <div class="avatar-edit">
+          <div class="avatar big serif" id="avatarMePreview">七</div>
+          <div class="avatar-actions">
+            <label class="btn soft">换我的头像<input id="avatarMeInput" type="file" accept="image/*" hidden></label>
+            <button class="btn soft" id="avatarMeReset">恢复默认</button>
+          </div>
+        </div>
+      </div>
+      <label class="field"><span>他的名字</span><input id="setNameYou" placeholder="幽"></label>
+      <label class="field"><span>你的名字</span><input id="setNameMe" placeholder="七道"></label>
+      <label class="field"><span>字号</span>
+        <select id="setFontScale">
+          <option value="small">小 · 更清爽</option>
+          <option value="standard">标准</option>
+          <option value="large">大 · 看得清</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">向量记忆</h3>
+      <label class="field"><span>向量接口地址</span>
+        <input id="setEmbedUrl" placeholder="如 https://api.siliconflow.cn/v1">
+      </label>
+      <label class="field"><span>向量接口钥匙</span>
+        <input id="setEmbedKey" type="password" autocomplete="off">
+      </label>
+      <label class="field"><span>向量模型</span>
+        <input id="setEmbedModel" placeholder="如 BAAI/bge-m3">
+      </label>
+      <label class="field"><span>向量维度（bge-m3 是 1024）</span>
+        <input id="setEmbedDims" type="number" min="64" max="8192" step="1">
+      </label>
+      <label class="field"><span>每轮最多想起几块碎片（1-12）</span>
+        <input id="setTopK" type="number" min="1" max="12" step="1">
+      </label>
+      <label class="check-field"><input id="setDreamAuto" type="checkbox"><span>自动做梦（未固化碎片积到 60 块时，间隔至少 6 小时）</span></label>
+      <label class="field"><span>做梦深度</span>
+        <select id="setDreamDepth">
+          <option value="light">浅梦 · 每次读 24 块</option>
+          <option value="deep">深梦 · 每次读 60 块</option>
+        </select>
+      </label>
+      <label class="field"><span>做梦/整理用的模型（留空就用聊天模型）</span>
+        <input id="setMemModel" placeholder="如便宜快速的模型名">
+      </label>
+      <label class="check-field"><input id="setSummaryAux" type="checkbox"><span>摘要辅助层（把对话另整理成摘要与事实，可关；关掉不影响向量碎片）</span></label>
+      <label class="field"><span>摘要辅助：攒够多少条自动整理</span>
+        <input id="setMemEvery" type="number" min="4" max="200" step="1">
+      </label>
+      <label class="check-field"><input id="setMemAuto" type="checkbox"><span>摘要自动整理（关掉就只在记忆页手动点）</span></label>
+      <label class="check-field"><input id="setWriteback" type="checkbox"><span>做梦产出通过 MCP 写回 Ombre（默认关；需要先在下面添加 MCP 服务器）</span></label>
+    </div>
+    <div class="card">
+      <h3 class="card-title">连接幽（网关）</h3>
+      <label class="field"><span>网关地址</span>
+        <input id="setGatewayUrl" placeholder="如 https://你的网关地址（不要带 /v1）">
+      </label>
+      <label class="field"><span>钥匙（API key）</span>
+        <input id="setGatewayKey" type="password" autocomplete="off" placeholder="填了就保存，只显示后4位">
+      </label>
+      <p class="hint" id="keyHint"></p>
+      <label class="field"><span>模型</span>
+        <input id="setModel" placeholder="如 claude-opus-4-6-thinking">
+      </label>
+      <label class="field"><span>接口格式</span>
+        <select id="setFormat">
+          <option value="openai">OpenAI 兼容（/v1/chat/completions）</option>
+          <option value="anthropic">Anthropic 原生（/v1/messages）</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">外观</h3>
+      <label class="field"><span>风格</span>
+        <select id="setTheme">
+          <option value="auto">自动（白天暖纸 A / 晚上夜灯 C）</option>
+          <option value="a">A · 暖纸信件</option>
+          <option value="b">B · 干净留白</option>
+          <option value="c">C · 安静夜灯</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">语音朗读（TTS）</h3>
+      <label class="field"><span>朗读方式</span>
+        <select id="setTtsMode">
+          <option value="browser">浏览器自带语音（免费）</option>
+          <option value="external">外部 TTS 接口</option>
+        </select>
+      </label>
+      <div id="ttsExternal">
+        <label class="field"><span>接口地址</span>
+          <input id="setTtsUrl" placeholder="如 https://…（OpenAI 兼容，自动补 /v1/audio/speech）">
+        </label>
+        <label class="field"><span>钥匙</span>
+          <input id="setTtsKey" type="password" autocomplete="off">
+        </label>
+        <label class="field"><span>模型</span>
+          <input id="setTtsModel" placeholder="如 tts-1">
+        </label>
+        <label class="field"><span>音色</span>
+          <input id="setTtsVoice" placeholder="如 alloy">
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">MCP 服务器</h3>
+      <div id="mcpServerList" class="list tight"></div>
+      <label class="field"><span>名称</span>
+        <input id="mcpName" placeholder="如 Ombre">
+      </label>
+      <label class="field"><span>地址</span>
+        <input id="mcpUrl" placeholder="如 https://…/mcp">
+      </label>
+      <label class="field"><span>Token</span>
+        <input id="mcpToken" type="password" autocomplete="off">
+      </label>
+      <button class="btn soft" id="mcpAdd">
+        <svg class="ic sm"><use href="#i-plus"/></svg>添加服务器
+      </button>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">视频</h3>
+      <label class="field"><span>视频生成接口地址</span>
+        <input id="setVideoUrl" placeholder="以后接，先留位置">
+      </label>
+      <label class="field"><span>钥匙</span>
+        <input id="setVideoKey" type="password" autocomplete="off">
+      </label>
+      <label class="field"><span>模型</span>
+        <input id="setVideoModel" placeholder="模型名">
+      </label>
+      <button class="btn soft" id="videoCallBtn">
+        <svg class="ic sm"><use href="#i-video"/></svg>视频通话（即将到来）
+      </button>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">数据与备份</h3>
+      <p class="hint" id="storageStatus">正在查看存储状态…</p>
+      <p class="hint">聊天记录、记忆、日记和设置都存在<strong>这台设备的这个浏览器</strong>里，没有上传到云端。好处是私密、不花钱；代价是：清浏览器缓存、卸载浏览器、换手机或换浏览器打开，数据都可能不见。<strong>请定期点「导出备份」</strong>，把备份文件存到别处，换设备时再导入。</p>
+      <p class="hint hidden" id="fileHint">你现在是直接打开本地文件的，这样存数据不太稳。把这个页面放到一个网址上打开（免费托管就行），再添加到手机桌面，记录会稳得多。</p>
+      <div class="row">
+        <button class="btn soft" id="exportBtn">
+          <svg class="ic sm"><use href="#i-download"/></svg>导出备份
+        </button>
+        <label class="btn soft">
+          <svg class="ic sm"><use href="#i-upload"/></svg>导入备份
+          <input id="importBackup" type="file" accept=".json" hidden>
+        </label>
+      </div>
+      <button class="btn danger" id="clearBtn">
+        <svg class="ic sm"><use href="#i-trash"/></svg>清空本地数据
+      </button>
+    </div>
+  </section>
+</main>
+
+<nav id="tabbar">
+  <button data-page="chat" class="active">
+    <svg class="ic"><use href="#i-chat"/></svg><span>聊天</span>
+  </button>
+  <button data-page="memory">
+    <svg class="ic"><use href="#i-book"/></svg><span>记忆</span>
+  </button>
+  <button data-page="diary">
+    <svg class="ic"><use href="#i-pen"/></svg><span>日记</span>
+  </button>
+  <button data-page="settings">
+    <svg class="ic"><use href="#i-gear"/></svg><span>设置</span>
+  </button>
+</nav>
+
+<div id="modal" class="hidden">
+  <div id="modalCard">
+    <button id="modalClose" class="round-btn modal-close" aria-label="关闭">
+      <svg class="ic"><use href="#i-close"/></svg>
+    </button>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toast" class="hidden"></div>
+
+<script src="memory-core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
