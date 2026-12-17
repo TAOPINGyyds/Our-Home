@@ -14,7 +14,8 @@
     "run_worker_first": true
   },
   // 主动消息定时检查（每 30 分钟）。未绑定 KV 时自动跳过。
-  "triggers": { "crons": ["*/30 * * * *"] }
+  "triggers": { "crons": ["*/30 * * * *"] },
+  "kv_namespaces": [{ "binding": "HOME_KV", "id": "bbff8112e8be4430a0f13869f93cbbc1" }]
   // 云端存储绑定：在 Cloudflare 控制台创建 KV 命名空间后，
   // 取消下面注释并填入命名空间 id。重要：只在控制台添加的 KV 绑定
   // 会被下一次 wrangler 部署覆盖掉（wrangler 配置无 keep_bindings 字段，
