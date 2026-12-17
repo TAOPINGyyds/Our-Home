@@ -159,7 +159,83 @@ function switchVersion(m, idx) {
   return true;
 }
 
-const api = {splitBubbles, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion};
+/* ---------- token 用量解析（拿不到就返回 null，绝不编数） ---------- */
+function parseUsage(j, isAnthropic) {
+  if (!j || typeof j !== "object") return null;
+  const u = j.usage || (j.message && j.message.usage) || null;
+  if (!u) return null;
+  const num = v => (typeof v === "number" && isFinite(v)) ? v : null;
+  let input = num(u.input_tokens), output = num(u.output_tokens);
+  if (input == null) input = num(u.prompt_tokens);
+  if (output == null) output = num(u.completion_tokens);
+  let cacheRead = num(u.cache_read_input_tokens);
+  let cacheWrite = num(u.cache_creation_input_tokens);
+  const det = u.prompt_tokens_details || u.input_tokens_details || {};
+  if (cacheRead == null) cacheRead = num(det.cached_tokens);
+  if (input == null && output == null && cacheRead == null && cacheWrite == null) return null;
+  return { input, output, cacheRead, cacheWrite };
+}
+function mergeUsage(prev, next) {
+  if (!next) return prev || null;
+  if (!prev) return { ...next };
+  const out = { ...prev };
+  for (const k of ["input", "output", "cacheRead", "cacheWrite"])
+    if (next[k] != null) out[k] = next[k];
+  return out;
+}
+
+/* ---------- 日记按天：一日一篇 ---------- */
+function diaryDayKey(ts) {
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+/* 把旧随笔按天合并：同一天多篇拼成一篇（标题作小节），信件保留为独立 kind 不合并。
+   返回 {merged, removedIds}，merged 里是需要写回的条目。 */
+function mergeDiaryByDay(entries) {
+  const byDay = new Map(), removedIds = [], merged = [];
+  const sorted = [...(entries || [])].sort((a, b) => a.ts - b.ts);
+  for (const d of sorted) {
+    if (d.kind === "letter") continue;
+    const key = d.date || diaryDayKey(d.ts);
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(d);
+  }
+  for (const [date, list] of byDay) {
+    if (list.length === 1) {
+      const d = list[0];
+      if (d.date !== date || d.kind !== "diary") merged.push({ ...d, kind: "diary", date });
+      continue;
+    }
+    const first = list[0];
+    const parts = list.map((d, i) => {
+      const t = (d.title || "").trim(), b = (d.body || "").trim();
+      const note = (d.note || "").trim();
+      let seg = b;
+      if (t && i > 0 && !b.startsWith(t)) seg = "【" + t + "】\n" + b;
+      if (note) seg += "\n\n批注：" + note;
+      return seg.trim();
+    }).filter(Boolean);
+    merged.push({ ...first, kind: "diary", date, title: first.title || "",
+      body: parts.join("\n\n"), note: "", updatedAt: Math.max(...list.map(d => d.updatedAt || d.ts)) });
+    for (const d of list.slice(1)) removedIds.push(d.id);
+  }
+  return { merged, removedIds };
+}
+/* 当天追加一段：已有当日篇就续写，没有就新建。返回新条目对象。 */
+function appendDiary(existing, date, title, body, ts) {
+  const seg = String(body || "").trim();
+  if (existing) {
+    const joined = [String(existing.body || "").trim(), seg].filter(Boolean).join("\n\n");
+    return { ...existing, kind: "diary", date, body: joined,
+      title: existing.title || title || "", updatedAt: ts };
+  }
+  return { id: "diary-" + date, kind: "diary", date, title: title || "",
+    body: seg, note: "", ts, updatedAt: ts, byYou: true };
+}
+
+const api = {splitBubbles, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+  parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

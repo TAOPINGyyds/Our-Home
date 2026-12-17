@@ -14,8 +14,8 @@
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon.svg">
 <script>/* 开场只在首次/版本更新后播一次；后台切回、清内存重进都不重播 */
-try{if(localStorage.getItem("you-home-splash")==="v11")document.documentElement.classList.add("no-splash");
-else localStorage.setItem("you-home-splash","v11");}catch(_){}</script>
+try{if(localStorage.getItem("you-home-splash")==="v12")document.documentElement.classList.add("no-splash");
+else localStorage.setItem("you-home-splash","v12");}catch(_){}</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -106,19 +106,22 @@ else localStorage.setItem("you-home-splash","v11");}catch(_){}</script>
   <section id="page-chat" class="page active">
     <div id="msgList" aria-live="polite"><div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div></div>
     <div id="composerWrap">
-      <div id="attachPreview" class="hidden"></div>
       <div id="composer">
-        <label class="round-btn" title="发图片或视频" aria-label="发图片或视频">
-          <svg class="ic"><use href="#i-plus"/></svg>
-          <input id="fileInput" type="file" accept="image/*,video/*" hidden>
-        </label>
-        <button id="micBtn" class="round-btn" title="语音输入" aria-label="语音输入">
-          <svg class="ic"><use href="#i-mic"/></svg>
-        </button>
+        <div id="attachPreview" class="hidden"></div>
         <textarea id="inputBox" rows="1" placeholder="想对幽说什么…"></textarea>
-        <button id="sendBtn" class="send-btn" title="发送" aria-label="发送">
-          <svg class="ic"><use href="#i-send"/></svg>
-        </button>
+        <div class="composer-bar">
+          <label class="round-btn" title="发图片或视频" aria-label="发图片或视频">
+            <svg class="ic"><use href="#i-plus"/></svg>
+            <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden>
+          </label>
+          <span class="composer-spacer"></span>
+          <button id="micBtn" class="round-btn" title="语音输入" aria-label="语音输入">
+            <svg class="ic"><use href="#i-mic"/></svg>
+          </button>
+          <button id="sendBtn" class="send-btn" title="发送" aria-label="发送">
+            <svg class="ic"><use href="#i-send"/></svg>
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -191,7 +194,7 @@ else localStorage.setItem("you-home-splash","v11");}catch(_){}</script>
     <div class="page-head">
       <h2 class="serif">日记</h2>
       <button class="btn primary" id="diaryNew">
-        <svg class="ic sm"><use href="#i-pen"/></svg>写一篇
+        <svg class="ic sm"><use href="#i-pen"/></svg>写今天的
       </button>
     </div>
     <div id="diaryList" class="list"></div>
@@ -346,11 +349,22 @@ else localStorage.setItem("you-home-splash","v11");}catch(_){}</script>
       <label class="field"><span>名称</span>
         <input id="mcpName" placeholder="如 Ombre">
       </label>
-      <label class="field"><span>地址</span>
+      <label class="field"><span>主机地址</span>
         <input id="mcpUrl" placeholder="如 https://…/mcp">
       </label>
-      <label class="field"><span>Token</span>
+      <label class="field"><span>连接类型</span>
+        <select id="mcpConnType">
+          <option value="httpStream">httpStream（远程推荐）</option>
+          <option value="streamableHttp">Streamable HTTP</option>
+          <option value="sse">SSE（旧式）</option>
+        </select>
+      </label>
+      <label class="field"><span>Bearer Token（可选）</span>
         <input id="mcpToken" type="password" autocomplete="off">
+      </label>
+      <label class="field"><span>自定义请求头（可选，每行一条）</span>
+        <textarea id="mcpHeaders" rows="2" placeholder="如 X-Name: value"></textarea>
+        <p class="hint">和 Bearer Token 一起发送；一般不用填。</p>
       </label>
       <button class="btn soft" id="mcpAdd">
         <svg class="ic sm"><use href="#i-plus"/></svg>添加服务器

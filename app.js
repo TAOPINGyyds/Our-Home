@@ -56,9 +56,10 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
-  ombreUrl:"", ombreToken:"", ombreAuto:false,
+  ombreUrl:"", ombreToken:"", ombreHeaders:"", ombreAuto:false,
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
-  proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3 };
+  proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
+  showTokens:false, ombreConnType:"httpStream", ombreHeaders:"" };
 let S = {...DEFAULTS};
 async function loadSettings(){
   let fromDb = {};
@@ -74,10 +75,22 @@ async function loadSettings(){
     if(S.writebackMcp) S.ombreAuto = true;
   }
 }
+let settingsSaveTimer = null, settingsDirty = false;
+function saveSettingsLocal(){ try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){} }
 async function saveSettings(){
-  try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){}
-  try{ await kvSet("settings", S); }catch(_){}
+  settingsDirty = true; saveSettingsLocal();
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(()=>flushSettings(), 350);
 }
+async function flushSettings(){
+  clearTimeout(settingsSaveTimer); settingsSaveTimer = null;
+  if(!settingsDirty) return;
+  saveSettingsLocal();
+  try{ await kvSet("settings", S); settingsDirty = false; }catch(_){ /* 本地副本已存，下次再试 */ }
+}
+/* 切后台/关页面前把没存完的设置落盘，回来不丢 */
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "hidden") flushSettings(); });
+window.addEventListener("pagehide", ()=>{ flushSettings(); saveUiState(); });
 const maskKey = k => k ? "已保存（…"+k.slice(-4)+"）" : "还没填";
 
 /* ---------- 主题 A/B/C ---------- */
@@ -177,13 +190,37 @@ function goPage(name, animate=true){
     if(on && animate){ p.classList.remove("enter"); void p.offsetWidth; p.classList.add("enter"); }
   });
   try{ history.replaceState(null,"","#"+name); }catch(_){}
-  syncTopbar();
+  syncTopbar(); saveUiState();
 }
 $$("#tabbar button").forEach(b => b.onclick = () => {
   if(b.dataset.page !== currentPage) buzz();
   goPage(b.dataset.page);
 });
 
+function saveUiState(){
+  try{
+    const scrollers = {};
+    for(const name of PAGE_ORDER){
+      const el = name==="chat" ? $("#msgList") : $("#page-"+name);
+      if(el) scrollers[name] = el.scrollTop;
+    }
+    localStorage.setItem("you-home-ui", JSON.stringify({page:currentPage, scrollers}));
+  }catch(_){}
+}
+function restoreUiState(){
+  let st = null;
+  try{ st = JSON.parse(localStorage.getItem("you-home-ui") || "null"); }catch(_){}
+  const fromHash = (location.hash||"").slice(1);
+  goPage(PAGE_ORDER.includes(fromHash) && fromHash ? fromHash : (st && st.page) || "chat", false);
+  if(st && st.scrollers){
+    requestAnimationFrame(()=>{
+      for(const [name, top] of Object.entries(st.scrollers)){
+        const el = name==="chat" ? $("#msgList") : $("#page-"+name);
+        if(el && typeof top === "number") el.scrollTop = top;
+      }
+    });
+  }
+}
 function syncTopbar(){
   const scroller = currentPage==="chat" ? $("#msgList") : $("#page-"+currentPage);
   $("#topbar").classList.toggle("scrolled", !!(scroller && scroller.scrollTop > 6));
@@ -197,7 +234,7 @@ document.addEventListener("contextmenu", e=>{
 });
 
 /* ---------- 聊天 ---------- */
-let messages = [], pendingAttach = null, sending = false;
+let messages = [], pendingAttach = [], sending = false;
 async function loadMessages(){
   messages = (await dbAll("messages")).sort((a,b)=>a.ts-b.ts);
   if(!messages.length){
@@ -228,9 +265,10 @@ function recalledHTML(m){
 }
 function mediaHTML(m){
   if(!m.media) return "";
-  return m.media.type.startsWith("video")
-    ? `<video src="${m.media.data}" controls playsinline preload="metadata"></video>`
-    : `<img src="${m.media.data}" alt="图片" loading="lazy" decoding="async">`;
+  const list = Array.isArray(m.media) ? m.media : [m.media];
+  return list.map(a=>a.type.startsWith("video")
+    ? `<video src="${a.data}" controls playsinline preload="metadata"></video>`
+    : `<img src="${a.data}" alt="图片" loading="lazy" decoding="async">`).join("");
 }
 /* 回复样子：日常短句拆小气泡 / 整段。只改显示，原文 m.text 不动。 */
 function bodyHTML(m){
@@ -240,6 +278,17 @@ function bodyHTML(m){
       return `<div class="body bubbles">${bubbles.map(b=>`<div class="bubble">${esc(b)}</div>`).join("")}${mediaHTML(m)}</div>`;
   }
   return `<div class="body">${esc(m.text)}${mediaHTML(m)}</div>`;
+}
+function tokenLineHTML(m){
+  if(!S.showTokens || m.role!=="you") return "";
+  const u = m.usage;
+  if(!u) return `<p class="token-line">token：网关未返回</p>`;
+  const parts = [];
+  if(u.input!=null) parts.push("↑ "+u.input.toLocaleString()+" tokens");
+  if(u.output!=null) parts.push("↓ "+u.output.toLocaleString()+" tokens");
+  if(u.cacheRead!=null) parts.push("缓存 "+u.cacheRead.toLocaleString());
+  if(m.elapsedMs!=null) parts.push((m.elapsedMs/1000).toFixed(1)+"s");
+  return parts.length ? `<p class="token-line">${parts.join(" · ")}</p>` : "";
 }
 function versionSwitcherHTML(m){
   if(m.role !== "you" || !m.versions || m.versions.length < 2) return "";
@@ -261,6 +310,7 @@ function renderMessages(){
       <div class="msg-main">
       <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time>${fmtTime(m.ts)}</time></div>
       ${bodyHTML(m)}
+      ${tokenLineHTML(m)}
       ${actionNotesHTML(m)}
       ${recalledHTML(m)}
       <div class="actions">
@@ -318,7 +368,9 @@ function openMsgMenu(m){
       <button class="btn soft" data-menu="copy">复制</button>
       ${isYou ? `<button class="btn soft" data-menu="tts">朗读</button>
                  <button class="btn soft" data-menu="regen">重说一版</button>`
-              : `<button class="btn soft" data-menu="edit">编辑重发</button>`}
+              : `<button class="btn soft" data-menu="edit-save">仅修改保存（不重发）</button>
+                 <button class="btn soft" data-menu="edit">编辑重发</button>`}
+      <button class="btn soft" data-menu="info">消息信息</button>
       <button class="btn danger" data-menu="del">删除</button>
     </div>`);
   $$("#modalBody [data-menu]").forEach(b => b.onclick = () => {
@@ -371,18 +423,10 @@ async function doMsgAction(act, m){
     renderMessages(); renderPalace();
     return;
   }
-  if(act === "edit"){
+  if(act === "info") return showMsgInfo(m);
+  if(act === "edit" || act === "edit-save"){
     if(sending) return;
-    const idx = messages.indexOf(m);
-    const after = messages.length - idx - 1;
-    const text = prompt("改好后重新发送：", m.text);
-    if(text === null || !text.trim()) return;
-    if(after > 0 && !confirm(`改完后，后面的 ${after} 条对话会作废清掉，继续吗？`)) return;
-    const removed = messages.slice(idx);
-    for(const old of removed) await dbDel("messages", old.id);
-    await supersedeChunksForMessages(removed.map(x => x.id), "edited:" + m.id);
-    messages = messages.slice(0, idx);
-    await sendUser(text.trim(), m.media || null);
+    openMsgEditor(m, act === "edit-save" ? "save" : "resend");
     return;
   }
   if(act === "regen"){
@@ -390,34 +434,141 @@ async function doMsgAction(act, m){
     await replyFromYou({target: m});
   }
 }
-$("#fileInput").onchange = e => {
-  const f = e.target.files[0]; e.target.value="";
-  if(!f) return;
-  if(f.size > 12*1024*1024){ toast("文件太大了（超过 12MB），本地存不下，换个小一点的"); return; }
-  const r = new FileReader();
-  r.onload = () => { pendingAttach = {type:f.type, name:f.name, data:r.result};
-    const p=$("#attachPreview"); p.classList.remove("hidden");
-    p.innerHTML = (f.type.startsWith("video")?`<video src="${r.result}" muted></video>`:`<img src="${r.result}">`)
-      + `<span>${esc(f.name)}</span><button class="btn soft" id="attachCancel" style="padding:6px 16px">取消</button>`;
-    $("#attachCancel").onclick = ()=>{ pendingAttach=null; p.classList.add("hidden"); p.innerHTML=""; };
+/* 应用内编辑器：底部弹层，不用浏览器原生弹窗 */
+function openMsgEditor(m, mode){
+  const idx = messages.indexOf(m);
+  const after = messages.length - idx - 1;
+  showModal(`<h3>${mode==="save"?"仅修改保存":"编辑重发"}</h3>
+    <p class="hint">${mode==="save"
+      ? "只改你这条的文字，不重新发给"+esc(S.nameYou||"幽")+"。后面的对话保留，之后聊天的上下文用改好的版本。"
+      : "改好后重新发送"+(after>0?"，后面的 "+after+" 条对话会作废清掉":"")+"。"}</p>
+    <label class="field"><span>你的话</span>
+      <textarea id="editText" rows="6">${esc(m.text||"")}</textarea></label>
+    <div class="row">
+      <button class="btn primary" id="editConfirm">${mode==="save"?"保存修改":"改好重发"}</button>
+      <button class="btn soft" id="editCancel">取消</button>
+    </div>`);
+  const ta = $("#editText");
+  setTimeout(()=>{ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
+  $("#editCancel").onclick = closeModal;
+  $("#editConfirm").onclick = async ()=>{
+    const text = ta.value.trim();
+    if(!text){ toast("内容是空的"); return; }
+    closeModal();
+    if(mode === "save"){
+      const old = m.text;
+      m.text = text; m.editedAt = Date.now();
+      await dbPut("messages", m);
+      const voided = await supersedeChunksForMessages([m.id], "edited-save:" + m.id);
+      renderMessages(); renderPalace();
+      logActivity("action","你改了自己的一条消息","仅修改保存，没重发"+(voided?"；含旧话的记忆碎片作废 "+voided+" 块":"")).catch(()=>{});
+      toast("改好了，没有重发");
+      return;
+    }
+    if(after > 0 && !confirm(`改完后，后面的 ${after} 条对话会作废清掉，继续吗？`)) return;
+    const removed = messages.slice(idx);
+    for(const oldMsg of removed) await dbDel("messages", oldMsg.id);
+    await supersedeChunksForMessages(removed.map(x => x.id), "edited:" + m.id);
+    messages = messages.slice(0, idx);
+    await sendUser(text, m.media || null);
   };
-  r.readAsDataURL(f);
+}
+function showMsgInfo(m){
+  const isYou = m.role === "you";
+  const u = m.usage;
+  const fmt = v => v==null ? "网关未返回" : v.toLocaleString();
+  showModal(`<h3>消息信息</h3>
+    <div class="info-grid">
+      <div><span>发送方</span><strong>${isYou?esc(S.nameYou||"幽"):esc(S.nameMe||"七道")}</strong></div>
+      <div><span>时间</span><strong>${new Date(m.ts).toLocaleString("zh-CN",{hour12:false})}</strong></div>
+      ${isYou?`<div><span>模型</span><strong>${esc(m.model || S.model || "未记录")}</strong></div>
+      <div><span>耗时</span><strong>${m.elapsedMs!=null?(m.elapsedMs/1000).toFixed(1)+" 秒":"未记录"}</strong></div>
+      <div><span>输入 token</span><strong>${fmt(u&&u.input)}</strong></div>
+      <div><span>输出 token</span><strong>${fmt(u&&u.output)}</strong></div>
+      <div><span>缓存读取</span><strong>${fmt(u&&u.cacheRead)}</strong></div>
+      <div><span>缓存写入</span><strong>${fmt(u&&u.cacheWrite)}</strong></div>`
+      : `<div><span>字数</span><strong>${(m.text||"").length}</strong></div>
+      ${m.editedAt?`<div><span>改过</span><strong>${fmtTime(m.editedAt)}</strong></div>`:""}`}
+    </div>
+    ${isYou && !u ? `<p class="hint">这条没有 token 数据：网关没返回用量，或是连上网关之前发的。不编数。</p>` : ""}
+    <div class="row"><button class="btn soft" id="infoClose">关闭</button></div>`);
+  $("#infoClose").onclick = closeModal;
+}
+$("#fileInput").onchange = e => {
+  const files = [...e.target.files]; e.target.value="";
+  for(const f of files){
+    if(pendingAttach.length >= 6){ toast("一次最多带 6 个附件"); break; }
+    if(f.size > 12*1024*1024){ toast("「"+f.name+"」太大了（超过 12MB），本地存不下"); continue; }
+    const r = new FileReader();
+    r.onload = () => { pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
+    r.readAsDataURL(f);
+  }
 };
+function renderAttachPreview(){
+  const p=$("#attachPreview");
+  if(!pendingAttach.length){ p.classList.add("hidden"); p.innerHTML=""; syncComposer(); return; }
+  p.classList.remove("hidden");
+  p.innerHTML = pendingAttach.map((a,i)=>`
+    <span class="attach-chip">
+      ${a.type.startsWith("video")?`<video src="${a.data}" muted></video>`:`<img src="${a.data}" alt="">`}
+      <button type="button" class="attach-del" data-attach-del="${i}" aria-label="去掉这个附件">
+        <svg class="ic"><use href="#i-close"/></svg></button>
+    </span>`).join("");
+  p.querySelectorAll("[data-attach-del]").forEach(b=>b.onclick=()=>{
+    pendingAttach.splice(Number(b.dataset.attachDel),1); renderAttachPreview();
+  });
+  syncComposer();
+}
+/* 输入区状态：发送键有内容才点亮；键盘弹起收底栏、贴键盘 */
+function syncComposer(){
+  const box = $("#inputBox"), btn = $("#sendBtn");
+  if(!box || !btn) return;
+  const has = box.value.trim().length > 0 || pendingAttach.length > 0;
+  btn.classList.toggle("ready", has && !sending);
+  btn.disabled = sending;
+  btn.setAttribute("aria-disabled", has ? "false" : "true");
+}
+function autoGrowInput(){
+  const box = $("#inputBox"); if(!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 132) + "px";
+}
+let keyboardOpen = false;
+function setKeyboard(open){
+  if(keyboardOpen === open) return;
+  keyboardOpen = open;
+  document.body.classList.toggle("keyboard-open", open);
+  if(open) setTimeout(()=>scrollChat(true), 80);
+}
+function watchKeyboard(){
+  const vv = window.visualViewport;
+  const check = ()=>{
+    const focused = document.activeElement === $("#inputBox");
+    let kb = false;
+    if(vv && window.innerHeight) kb = (window.innerHeight - vv.height) > 120;
+    setKeyboard(!!(focused && kb) || (focused && document.body.classList.contains("keyboard-open") && kb));
+    if(!focused) setKeyboard(false);
+  };
+  if(vv){ vv.addEventListener("resize", check); }
+  $("#inputBox").addEventListener("focus", ()=>{ setTimeout(check, 120); setTimeout(check, 350); });
+  $("#inputBox").addEventListener("blur", ()=> setTimeout(()=>setKeyboard(false), 60));
+}
 $("#sendBtn").onclick = submitInput;
 $("#inputBox").addEventListener("keydown", e=>{
   if(e.key==="Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); submitInput(); }
 });
 $("#inputBox").addEventListener("focus", ()=> setTimeout(()=>scrollChat(true), 260));
 $("#inputBox").addEventListener("input", e=>{
-  e.target.style.height="auto"; e.target.style.height=Math.min(e.target.scrollHeight,130)+"px";
+  autoGrowInput(); syncComposer();
   try{ localStorage.setItem("you-home-draft", e.target.value); }catch(_){}
 });
 async function submitInput(){
   const text = $("#inputBox").value.trim();
-  if((!text && !pendingAttach) || sending) return;
-  $("#inputBox").value=""; $("#inputBox").style.height="auto"; try{ localStorage.removeItem("you-home-draft"); }catch(_){}
-  const media = pendingAttach; pendingAttach=null;
-  $("#attachPreview").classList.add("hidden"); $("#attachPreview").innerHTML="";
+  if((!text && !pendingAttach.length) || sending) return;
+  $("#inputBox").value=""; autoGrowInput(); try{ localStorage.removeItem("you-home-draft"); }catch(_){}
+  const media = pendingAttach.length === 1 ? pendingAttach[0]
+    : pendingAttach.length ? [...pendingAttach] : null;
+  pendingAttach = []; renderAttachPreview(); syncComposer();
   await sendUser(text, media);
 }
 async function sendUser(text, media){
@@ -430,7 +581,7 @@ function historyForApi(recall, beforeIdx){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
   const hist = scope.slice(-40).map(m=>({
     role: m.role==="me" ? "user" : "assistant",
-    content: m.text || (m.media ? (m.media.type.startsWith("video") ? "[发了一个视频]" : "[发了一张图片]") : "") }))
+    content: m.text || (m.media ? "[发了附件]" : "") }))
     .filter(m=>m.content);
   const blocks = [];
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
@@ -449,7 +600,7 @@ function historyForApi(recall, beforeIdx){
 /* opts.target 有值 = 重说这一条：新版追加进 versions，旧版保留可切回；
    上下文只取这条之前的对话；失败则旧版原样保留。 */
 async function replyFromYou(opts){
-  if(sending) return; sending = true; $("#sendBtn").disabled = true;
+  if(sending) return; sending = true; syncComposer();
   const target = (opts && opts.target) || null;
   const beforeIdx = target ? messages.indexOf(target) : messages.length;
   const draft = target || {id:uid(), role:"you", text:"", ts:Date.now()};
@@ -467,14 +618,19 @@ async function replyFromYou(opts){
   let failed = false;
   try{
     const onText = t => { if(bodyEl()) bodyEl().textContent = ActionCore.stripForDisplay(stripPrivateForDisplay(t)); scrollChat(); };
-    const full = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
+    const result = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
                               : await demoReply(onText, beforeIdx);
+    const full = typeof result === "string" ? result : result.text;
+    draft.usage = (result && result.usage) || null;
+    draft.elapsedMs = (result && result.elapsedMs) || null;
+    draft.model = (result && result.model) || S.model || "";
     const sealed = await extractAndSealPrivate(full || "");
     const parsed = ActionCore.parseActions(sealed || "");
     const text = parsed.text || (parsed.actions.length ? "" : "（幽没有回复，检查一下网关设置）");
     draft._pendingActions = parsed.actions.slice(0,3);
     if(target){
-      ChatCore.addVersion(draft, {text, ts:Date.now(),
+      ChatCore.addVersion(draft, {text, ts:Date.now(), usage:draft.usage,
+        elapsedMs:draft.elapsedMs, model:draft.model,
         recalled:recall.selected, recallDiag:recall.diag, ombreDiag:undefined});
     }else{
       draft.text = text;
@@ -516,7 +672,7 @@ async function replyFromYou(opts){
   draft.streaming = false;
   await dbPut("messages", draft); renderMessages();
   if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; executeActions(acts, draft).catch(()=>{}); } else delete draft._pendingActions;
-  sending = false; $("#sendBtn").disabled = false;
+  sending = false; syncComposer();
   renderPalaceStats();
   if(target){
     if(!failed) handleVersionMemory(draft).then(()=>maybeAutoDream()).catch(()=>{});
@@ -588,7 +744,7 @@ async function demoReply(onText, beforeIdx){
   ];
   let out = "";
   for(const line of lines){ for(const ch of line){ out+=ch; onText(out); await sleep(24); } out+="\n"; onText(out); await sleep(260); }
-  return out.trim();
+  return {text:out.trim(), usage:null, elapsedMs:null, model:"演示"};
 }
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 
@@ -606,12 +762,14 @@ async function streamFromGateway(recalled, onText, beforeIdx){
     payload = {model:S.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx)};
   }else{
     if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
-    payload = {model:S.model||"default", stream:true, messages:historyForApi(recalled, beforeIdx)};
+    payload = {model:S.model||"default", stream:true, stream_options:{include_usage:true},
+      messages:historyForApi(recalled, beforeIdx)};
   }
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
   const reader = resp.body.getReader(), dec = new TextDecoder();
-  let buf="", out="";
+  let buf="", out="", usage=null;
+  const startedAt = Date.now();
   while(true){
     const {done, value} = await reader.read(); if(done) break;
     buf += dec.decode(value, {stream:true});
@@ -621,6 +779,7 @@ async function streamFromGateway(recalled, onText, beforeIdx){
       const data = s.slice(5).trim(); if(data==="[DONE]") continue;
       try{
         const j = JSON.parse(data);
+        usage = ChatCore.mergeUsage(usage, ChatCore.parseUsage(j, isAnthropic));
         const delta = isAnthropic
           ? (j.delta && (j.delta.text || j.delta.thinking) || "")
           : (j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content || "");
@@ -628,7 +787,7 @@ async function streamFromGateway(recalled, onText, beforeIdx){
       }catch(_){/* 忽略心跳行 */}
     }
   }
-  return out;
+  return {text:out, usage, elapsedMs:Date.now()-startedAt, model:S.model||""};
 }
 
 /* ---------- 语音：朗读 TTS + 输入识别 ---------- */
@@ -657,7 +816,7 @@ $("#micBtn").onclick = () => {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if(!Rec){ toast("这个浏览器不支持语音输入，换 Chrome 试试"); return; }
   const r = new Rec(); r.lang = "zh-CN"; r.interimResults = true;
-  r.onresult = e => { $("#inputBox").value = [...e.results].map(x=>x[0].transcript).join(""); };
+  r.onresult = e => { $("#inputBox").value = [...e.results].map(x=>x[0].transcript).join(""); autoGrowInput(); syncComposer(); };
   r.onerror = () => toast("没听清，再试一次");
   r.start(); toast("在听，你说吧…");
 };
@@ -1223,11 +1382,22 @@ if(!confirm("删掉这块记忆碎片吗？")) return;
 chunks = chunks.filter(x=>x.chunkId!==id); await dbDel("chunks", id);
 }
 if(act==="edit"){
-const text = prompt("编辑这块碎片（保存后会重新向量化）：", c.text);
-if(text===null ||!text.trim()) return;
-c.text = text.trim(); c.embedText = text.trim(); c.salience = MC.salienceOf(c.text);
+showModal(`<h3>编辑这块记忆</h3>
+<p class="hint">保存后会重新向量化。</p>
+<label class="field"><span>碎片内容</span><textarea id="chunkEditText" rows="6">${esc(c.text)}</textarea></label>
+<div class="row"><button class="btn primary" id="chunkEditSave">保存</button>
+<button class="btn soft" id="chunkEditCancel">取消</button></div>`);
+$("#chunkEditCancel").onclick = closeModal;
+$("#chunkEditSave").onclick = async ()=>{
+const text = $("#chunkEditText").value.trim();
+if(!text){ toast("内容是空的"); return; }
+closeModal();
+c.text = text; c.embedText = text; c.salience = MC.salienceOf(c.text);
 c.vec = ""; await dbPut("chunks", c);
 if(embedConfigured()){ try{ await embedChunks([c]);}catch(e){ toast("重新向量化失败："+friendlyError(e));}}
+renderPalace(); toast("改好了");
+};
+return;
 }
 renderPalace();
 });
@@ -1255,53 +1425,136 @@ $("#memDel").onclick = async ()=>{ memories=memories.filter(x=>x.id!==m.id); awa
 });
 }
 
-/* ---------- 日记 ---------- */
+/* ---------- 日记：每天一篇 ---------- */
 let diary = [];
-async function loadDiary(){ diary = (await dbAll("diary")).sort((a,b)=>b.ts-a.ts); renderDiary(); }
+function diaryDateLabel(date){
+  const today = ChatCore.diaryDayKey(Date.now());
+  const yest = ChatCore.diaryDayKey(Date.now()-86400000);
+  if(date===today) return "今天";
+  if(date===yest) return "昨天";
+  const [y,m,d] = String(date).split("-").map(Number);
+  return (y && y!==new Date().getFullYear() ? y+"年" : "") + m+"月"+d+"日";
+}
+async function loadDiary(){
+  diary = (await dbAll("diary")).sort((a,b)=>b.ts-a.ts);
+  // 旧随笔按天合并成一日一篇，不丢内容
+  const {merged, removedIds} = ChatCore.mergeDiaryByDay(diary);
+  if(merged.length || removedIds.length){
+    for(const d of merged) await dbPut("diary", d);
+    for(const id of removedIds) await dbDel("diary", id);
+    diary = (await dbAll("diary")).sort((a,b)=>b.ts-a.ts);
+    if(removedIds.length) logActivity("system","日记改成每天一篇","旧随笔已按天合并，内容都在。").catch(()=>{});
+  }
+  renderDiary();
+}
 function renderDiary(){
-  $("#diaryList").innerHTML = diary.length ? diary.map(d=>`
-    <div class="item" data-id="${d.id}"><h4>${esc(d.title||"无题")}</h4>
+  const today = ChatCore.diaryDayKey(Date.now());
+  const hasToday = diary.some(d=>d.kind!=="letter" && (d.date||ChatCore.diaryDayKey(d.ts))===today);
+  const btn = $("#diaryNew");
+  if(btn) btn.innerHTML = '<svg class="ic sm"><use href="#i-pen"/></svg>' + (hasToday ? "续写今天" : "写今天的");
+  $("#diaryList").innerHTML = diary.length ? diary.map(d=>{
+    const date = d.date || ChatCore.diaryDayKey(d.ts);
+    const isLetter = d.kind==="letter";
+    return `<div class="item diary-item" data-id="${d.id}">
+    <div class="diary-head"><span class="diary-date serif">${isLetter?"信":diaryDateLabel(date)}</span>
+    <span class="when">${date}${d.updatedAt&&d.updatedAt!==d.ts?" · 改过":""}</span></div>
+    ${d.title?`<h4>${esc(d.title)}</h4>`:""}
     <p>${esc(d.body)}</p>
-    <div class="tags"><span class="tag-chip">${d.kind==="letter"?"信":"日记"}</span></div>
-    <div class="when">${fmtTime(d.ts)}</div></div>`).join("")
-    : `<div class="empty">还没有日记，写下第一篇吧。<br><button class="btn soft empty-go" id="diaryEmptyNew">写一篇</button></div>`;
+    ${d.note?`<p class="diary-note">批注：${esc(d.note)}</p>`:""}
+    </div>`;}).join("")
+    : `<div class="empty">还没有日记。每天一篇，记这一天的事和感想。<br><button class="btn soft empty-go" id="diaryEmptyNew">写今天的</button></div>`;
   $$("#diaryList .item").forEach(el => el.onclick = () => editDiary(diary.find(x=>x.id===el.dataset.id)));
   const dn=$("#diaryEmptyNew"); if(dn) dn.onclick=()=>editDiary(null);
 }
 $("#diaryNew").onclick = () => editDiary(null);
 function editDiary(d){
-  showModal(`<h3>${d?"编辑":"写一篇"}</h3>
-    <label class="field"><span>类型</span><select id="dKind"><option value="diary">日记</option><option value="letter">信</option></select></label>
-    <label class="field"><span>标题</span><input id="dTitle" value="${esc(d?.title||"")}"></label>
-    <label class="field"><span>内容</span><textarea id="dBody" rows="10">${esc(d?.body||"")}</textarea></label>
+  const today = ChatCore.diaryDayKey(Date.now());
+  const target = d || diary.find(x=>x.kind!=="letter" && (x.date||ChatCore.diaryDayKey(x.ts))===today) || null;
+  const date = target ? (target.date || ChatCore.diaryDayKey(target.ts)) : today;
+  const isLetter = target && target.kind==="letter";
+  showModal(`<h3>${isLetter?"信":diaryDateLabel(date)+"的日记"}</h3>
+    <p class="hint">${date} · 每天一篇，${target?"再写是续写/修订同一篇":"记这一天的事和感想"}。</p>
+    <label class="field"><span>标题（可空）</span><input id="dTitle" value="${esc(target?.title||"")}"></label>
+    <label class="field"><span>内容</span><textarea id="dBody" rows="10" placeholder="这一天发生了什么，心里在想什么…">${esc(target?.body||"")}</textarea></label>
+    <label class="field"><span>你的批注（可空）</span><textarea id="dNote" rows="2" placeholder="想在旁边留句话就写这里">${esc(target?.note||"")}</textarea></label>
     <div class="row"><button class="btn primary" id="dSave">保存</button>
-    ${d?'<button class="btn danger" id="dDel">删除</button>':""}</div>`);
-  $("#dKind").value = d?.kind || "diary";
+    ${target?'<button class="btn danger" id="dDel">删除这一篇</button>':""}</div>`);
   $("#dSave").onclick = async ()=>{
-    const v = {id:d?.id||uid(), kind:$("#dKind").value, title:$("#dTitle").value.trim(),
-               body:$("#dBody").value, ts:d?.ts||Date.now()};
-    diary = [v, ...diary.filter(x=>x.id!==v.id)];
+    const now = Date.now();
+    const v = target
+      ? {...target, kind:isLetter?"letter":"diary", date, title:$("#dTitle").value.trim(),
+         body:$("#dBody").value, note:$("#dNote").value.trim(), updatedAt:now}
+      : {id:"diary-"+date, kind:"diary", date, title:$("#dTitle").value.trim(),
+         body:$("#dBody").value, note:$("#dNote").value.trim(), ts:now, updatedAt:now};
+    if(!v.body.trim() && !v.note){ toast("写点什么再保存"); return; }
+    diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((a,b)=>b.ts-a.ts);
     await dbPut("diary", v); closeModal(); renderDiary(); toast("存好了");
-    if(S.ombreWriteDiary !== false){
+    logActivity("action", "你"+(target?"改了":"写了")+(isLetter?"一封信":diaryDateLabel(date)+"的日记"),
+      v.title ? "《"+v.title+"》" : date).catch(()=>{});
+    if(!isLetter && S.ombreWriteDiary !== false){
       const c = OC.diaryCandidate(v);
       if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
     }
   };
-  if(d) $("#dDel").onclick = async ()=>{ diary=diary.filter(x=>x.id!==d.id); await dbDel("diary",d.id); closeModal(); renderDiary(); };
+  if(target) $("#dDel").onclick = async ()=>{
+    if(!confirm("删除这一篇吗？")) return;
+    diary=diary.filter(x=>x.id!==target.id); await dbDel("diary",target.id);
+    closeModal(); renderDiary();
+    logActivity("action","你删了一篇日记", date).catch(()=>{});
+  };
+}
+/* 幽写日记：续写进今天这一篇，动向必记（调用方统一记，这里只写数据） */
+async function appendDiaryByYou(title, body){
+  const today = ChatCore.diaryDayKey(Date.now());
+  const existing = diary.find(x=>x.kind!=="letter" && (x.date||ChatCore.diaryDayKey(x.ts))===today) || null;
+  const v = ChatCore.appendDiary(existing, today, title, body, Date.now());
+  diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((a,b)=>b.ts-a.ts);
+  await dbPut("diary", v); renderDiary();
+  if(S.ombreWriteDiary !== false){
+    const c = OC.diaryCandidate(v);
+    if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
+  }
+  return v;
 }
 
 /* ---------- MCP 客户端骨架（JSON-RPC over HTTP） ---------- */
 let mcpSeq = 0;
 const mcpSessions = new Map(); // url -> mcp-session-id（流式 HTTP 需要回带）
+/* 自定义请求头：每行「名字: 值」，解析失败的行忽略；值不进日志 */
+function parseCustomHeaders(text){
+  const out = {};
+  for(const line of String(text||"").split("\n")){
+    const i = line.indexOf(":");
+    if(i <= 0) continue;
+    const k = line.slice(0,i).trim(), v = line.slice(i+1).trim();
+    if(k && v && !/^(authorization|content-type)$/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+function mcpHeaders(server){
+  return {"Content-Type":"application/json","Accept":"application/json, text/event-stream",
+    ...parseCustomHeaders(server.headers),
+    ...(server.token?{"Authorization":"Bearer "+server.token}:{}),
+    ...(mcpSessions.get(server.url)?{"Mcp-Session-Id":mcpSessions.get(server.url)}:{})};
+}
+function mcpFriendlyError(e, serverName){
+  const msg = String(e && e.message || e);
+  if(/Failed to fetch|NetworkError|Load failed/i.test(msg))
+    return "连不上" + (serverName||"MCP 服务器") + "。多半是地址不对、服务没开，或对方没放行这个网页（跨域拦截 CORS）。检查主机地址和连接类型（远程一般选 httpStream）。";
+  if(/AbortError|aborted/i.test(msg)) return "连接超时了，服务可能没开或地址不对。";
+  if(/返回 401|返回 403/.test(msg)) return "对方拒绝了（401/403）：Bearer Token 不对或没填，检查令牌。";
+  if(/返回 404/.test(msg)) return "地址不存在（404）：主机地址可能少了 /mcp 后缀，或填错了。";
+  if(/返回 405/.test(msg)) return "对方不接受这种连接方式（405）：连接类型换 httpStream 试试。";
+  return msg;
+}
+const summarizeArgs = (...a)=>ActionCore.summarizeArgs(...a);
 async function mcpCall(server, method, params){
   const ctl = new AbortController();
   const timer = setTimeout(()=>ctl.abort(), 20000);
   let resp;
   try{
     resp = await fetch(server.url, {method:"POST", signal:ctl.signal,
-      headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
-               ...(server.token?{"Authorization":"Bearer "+server.token}:{}),
-               ...(mcpSessions.get(server.url)?{"Mcp-Session-Id":mcpSessions.get(server.url)}:{})},
+      headers:mcpHeaders(server),
       body:JSON.stringify({jsonrpc:"2.0", id:++mcpSeq, method, params:params||{}})});
   }finally{ clearTimeout(timer); }
   const sid = resp.headers.get("mcp-session-id");
@@ -1321,10 +1574,7 @@ async function mcpSession(server){
     clientInfo:{name:"you-home", version:"0.2"}});
   // 有些服务器要求初始化后发通知；失败不拦后面的调用
   try{
-    await fetch(server.url, {method:"POST",
-      headers:{"Content-Type":"application/json","Accept":"application/json, text/event-stream",
-               ...(server.token?{"Authorization":"Bearer "+server.token}:{}),
-               ...(mcpSessions.get(server.url)?{"Mcp-Session-Id":mcpSessions.get(server.url)}:{})},
+    await fetch(server.url, {method:"POST", headers:mcpHeaders(server),
       body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
   }catch(_){}
 }
@@ -1337,19 +1587,73 @@ function renderMcpServers(){
   $("#mcpHint").textContent = S.mcpServers.length
     ? "选一个服务器，看看它有哪些工具，或直接调用。" : "还没配置 MCP 服务器，去「设置」里添加。";
   $("#mcpServerList").innerHTML = S.mcpServers.map((s,i)=>`
-    <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · token ${maskKey(s.token)}</p>
-    <div class="row"><button class="btn danger" data-mcp-del="${i}">删除</button></div></div>`).join("");
+    <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · ${esc(s.connType||"httpStream")} · Bearer Token ${maskKey(s.token)}</p>
+    <div class="row"><button class="btn soft" data-mcp-test="${i}">测试连接</button>
+    <button class="btn soft" data-mcp-edit="${i}">编辑</button>
+    <button class="btn danger" data-mcp-del="${i}">删除</button></div>
+    <p class="hint" data-mcp-test-result="${i}"></p></div>`).join("");
   $$("[data-mcp-del]").forEach(b => b.onclick = async ()=>{
     S.mcpServers.splice(Number(b.dataset.mcpDel),1); await saveSettings(); renderMcpServers();
   });
+  $$("[data-mcp-edit]").forEach(b => b.onclick = ()=>{
+    const s = S.mcpServers[Number(b.dataset.mcpEdit)]; if(!s) return;
+    $("#mcpName").value = s.name||""; $("#mcpUrl").value = s.url||"";
+    $("#mcpConnType").value = s.connType||"httpStream";
+    $("#mcpHeaders").value = s.headers||"";
+    $("#mcpToken").value = ""; $("#mcpToken").placeholder = maskKey(s.token)+"（不填就保留原来的）";
+    $("#mcpName").scrollIntoView({block:"center", behavior:"smooth"});
+    toast("改好后点「添加服务器」会覆盖同名的；令牌不填保留原样");
+  });
+  $$("[data-mcp-test]").forEach(b => b.onclick = async ()=>{
+    const i = Number(b.dataset.mcpTest), server = S.mcpServers[i];
+    const box = document.querySelector(`[data-mcp-test-result="${i}"]`);
+    if(box) box.textContent = "连接中…";
+    try{
+      mcpSessions.delete(server.url);
+      await mcpSession(server);
+      const r = await mcpCall(server, "tools/list", {});
+      const tools = ((r && r.tools)||[]).map(t=>t.name);
+      if(box) box.textContent = "连上了。可用工具：" + (tools.join("、") || "（没有公布）");
+      logActivity("system", "MCP 测试连接成功", server.name+" · 工具 "+tools.length+" 个").catch(()=>{});
+    }catch(e){
+      const msg = mcpFriendlyError(e, server.name);
+      if(box) box.textContent = msg;
+      logActivity("system", "MCP 测试连接失败", server.name+"："+msg).catch(()=>{});
+    }
+  });
 }
 $("#mcpAdd").onclick = async ()=>{
-  const name=$("#mcpName").value.trim(), url=$("#mcpUrl").value.trim(), token=$("#mcpToken").value.trim();
-  if(!name || !url){ toast("名称和地址都要填"); return; }
-  S.mcpServers.push({name,url,token}); await saveSettings();
-  $("#mcpName").value=$("#mcpUrl").value=$("#mcpToken").value="";
-  renderMcpServers(); toast("MCP 服务器加好了");
+  const name=$("#mcpName").value.trim(), url=$("#mcpUrl").value.trim(), token = $("#mcpToken").value.trim();
+  const connType=$("#mcpConnType").value || "httpStream";
+  const headers=$("#mcpHeaders").value.trim();
+  if(!name || !url){ toast("名称和主机地址都要填"); return; }
+  const exist = S.mcpServers.findIndex(x=>x.name===name);
+  const entry = {name,url,connType,headers,
+    token: token || (exist>=0 ? S.mcpServers[exist].token : "")};
+  if(exist>=0) S.mcpServers[exist] = entry; else S.mcpServers.push(entry);
+  mcpSessions.delete(url);
+  await saveSettings(); await flushSettings();
+  $("#mcpName").value=$("#mcpUrl").value=$("#mcpToken").value=$("#mcpHeaders").value="";
+  try{ localStorage.removeItem("you-home-mcp-draft"); }catch(_){}
+  renderMcpServers(); toast(exist>=0 ? "MCP 服务器改好了，点「测试连接」验一下" : "MCP 服务器加好了，点「测试连接」验一下");
 };
+/* MCP 表单草稿：填一半退后台回来不丢（令牌不存草稿） */
+function setupMcpDraft(){
+  const fields = ["#mcpName","#mcpUrl","#mcpConnType","#mcpHeaders"];
+  try{
+    const d = JSON.parse(localStorage.getItem("you-home-mcp-draft")||"null");
+    if(d) for(const sel of fields){ const el=$(sel); if(el && d[sel]) el.value = d[sel]; }
+  }catch(_){}
+  for(const sel of fields){
+    const el=$(sel); if(!el) continue;
+    el.addEventListener("input", ()=>{
+      try{
+        const d={}; for(const f of fields) d[f]=$(f).value;
+        localStorage.setItem("you-home-mcp-draft", JSON.stringify(d));
+      }catch(_){}
+    });
+  }
+}
 $("#mcpListTools").onclick = async ()=>{
   const server = currentMcpServer();
   if(!server){ toast("先去设置里添加 MCP 服务器"); return; }
@@ -1362,7 +1666,9 @@ $("#mcpListTools").onclick = async ()=>{
       ? tools.map(t=>`<button data-tool="${esc(t.name)}" title="${esc(t.description||"")}">${esc(t.name)}</button>`).join("")
       : "这个服务器没有公布工具";
     $$("#mcpTools button").forEach(b => b.onclick = ()=>{ $("#mcpToolName").value = b.dataset.tool; });
-  }catch(e){ $("#mcpTools").innerHTML=""; toast(friendlyError(e)); }
+    logActivity("system", "MCP 查看工具", server.name+" · 工具 "+tools.length+" 个").catch(()=>{});
+  }catch(e){ $("#mcpTools").innerHTML=""; const msg=mcpFriendlyError(e, server.name);
+    toast(msg); logActivity("system", "MCP 查看工具失败", server.name+"："+msg).catch(()=>{}); }
 };
 $("#mcpCall").onclick = async ()=>{
   const server = currentMcpServer(), name = $("#mcpToolName").value.trim();
@@ -1376,7 +1682,10 @@ $("#mcpCall").onclick = async ()=>{
     const r = await mcpCall(server, "tools/call", {name, arguments:args});
     const text = r && r.content ? r.content.map(c=>c.text||"").join("\n") : JSON.stringify(r,null,2);
     box.textContent = text || "（没有返回内容）";
-  }catch(e){ box.textContent = friendlyError(e); }
+    logActivity("action", "调用了 MCP 工具 "+name, server.name+" · 参数 "+summarizeArgs(args),
+      {detailFull:(text||"").slice(0,600)}).catch(()=>{});
+  }catch(e){ const msg = mcpFriendlyError(e, server.name); box.textContent = msg;
+    logActivity("action", "MCP 工具调用失败 "+name, server.name+"："+msg).catch(()=>{}); }
 };
 
 /* ---------- Ombre 联动桥 ----------
@@ -1392,13 +1701,10 @@ async function loadOmbre(){
   try{ ombreLedger = await dbAll("ombreLedger"); }catch(_){ ombreLedger = []; }
   try{ ombreMirror = (await dbAll("ombreMirror")).sort((a,b)=>(b.ts||0)-(a.ts||0)); }catch(_){ ombreMirror = []; }
 }
-const ombreServer = () => S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), token:S.ombreToken || ""} : null;
+const ombreServer = () => S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), token:S.ombreToken || "",
+  connType:S.ombreConnType || "httpStream", headers:S.ombreHeaders || ""} : null;
 function ombreFriendlyError(e){
-  const msg = String(e && e.message || e);
-  if(/Failed to fetch|NetworkError|Load failed/i.test(msg))
-    return "浏览器直连 Ombre 被拦下了，多半是 Ombre 没放行这个网页（CORS），或地址不对。待写的东西都留在队列里，没丢；放行后点「重试」就行。";
-  if(/AbortError|aborted/i.test(msg)) return "连 Ombre 超时了，待写的东西留在队列里，稍后重试。";
-  return msg;
+  return mcpFriendlyError(e, "Ombre") + "待写的东西都留在队列里，没丢；弄好后点「重试」就行。";
 }
 function renderOmbreStatus(){
   const q = $("#ombreQueueCount"), st = $("#ombreStatus");
@@ -1525,6 +1831,7 @@ async function processOmbreQueue(manual){
     renderOmbreStatus();
   }
   for(const e of events) logActivity("system", "记忆写回 Ombre", e.title+"："+e.reason).catch(()=>{});
+  if(!events.length && manual) logActivity("system", "Ombre 写回重试", ombreStatus || "没有可写的").catch(()=>{});
   return events;
 }
 async function testOmbreConnection(){
@@ -1541,7 +1848,9 @@ async function testOmbreConnection(){
     if(box) box.textContent = "连上了。可用工具：" + (names.join("、") || "（没有公布）")
       + (missing.length ? "。注意：没看到 " + missing.join("、") + "，写回可能用不了。" : "。写回需要的工具都在。");
     ombreStatus = "连接正常";
+    logActivity("system", "Ombre 测试连接成功", "工具："+names.join("、")).catch(()=>{});
   }catch(e){
+    logActivity("system", "Ombre 测试连接失败", ombreFriendlyError(e)).catch(()=>{});
     if(box) box.textContent = ombreFriendlyError(e);
     ombreStatus = ombreFriendlyError(e);
   }
@@ -1606,28 +1915,30 @@ function bindSettings(){
     ["#setMemModel","memModel"],["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"],["#setDreamDepth","dreamDepth"]];
   for(const [sel,key] of map){
     $(sel).value = S[key] ?? "";
+    $(sel).oninput = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); updateStatus(); };
     $(sel).onchange = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus(); };
   }
   const secrets = [["#setGatewayKey","gatewayKey"],["#setTtsKey","ttsKey"],["#setVideoKey","videoKey"],["#setEmbedKey","embedKey"]];
   for(const [sel,key] of secrets){
     $(sel).value = "";
     $(sel).placeholder = maskKey(S[key]) + "（填新的会覆盖）";
+    $(sel).oninput = async e=>{ if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); } };
     $(sel).onchange = async e=>{
-      if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); toast("钥匙存好了，只在这台设备上"); }
+      if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); await flushSettings(); toast("钥匙存好了，只在这台设备上"); }
       e.target.value=""; e.target.placeholder = maskKey(S[key]) + "（填新的会覆盖）"; updateStatus();
     };
   }
   $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
   $("#setMemEvery").value = S.memEvery || 20;
-  $("#setMemEvery").onchange = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
+  $("#setMemEvery").oninput = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
   $("#setMemAuto").checked = !!S.memAuto;
   $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
   $("#setTopK").value = S.topK==null? 6: S.topK;
-  $("#setTopK").onchange = async e=>{ const n = Number(e.target.value);
+  $("#setTopK").oninput = async e=>{ const n = Number(e.target.value);
     S.topK = e.target.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)));
     e.target.value = S.topK; await saveSettings(); };
   $("#setEmbedDims").value = S.embedDims || 1024;
-  $("#setEmbedDims").onchange = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
+  $("#setEmbedDims").oninput = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
   $("#setDreamAuto").checked = S.dreamAuto !== false;
   $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
   $("#setSummaryAux").checked = S.summaryAux !== false;
@@ -1659,8 +1970,8 @@ $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
     messages, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
     ombreLedger, ombreMirror,
-    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"",
-              mcpServers:S.mcpServers.map(s=>({...s, token:""}))}};
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"",
+              mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
   a.download = "you-home-backup.json"; a.click();
@@ -1675,8 +1986,8 @@ function downloadFile(name, text, type){
 function openExportData(){
   return OC.buildOpenExport({messages, memories, diary, chunks, dreamLogs,
     persona, memState, ombreLedger, ombreMirror,
-    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"",
-              mcpServers:S.mcpServers.map(x=>({...x, token:""}))}});
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"",
+              mcpServers:S.mcpServers.map(x=>({...x, token:"", headers:""}))}});
 }
 $("#exportMemJsonBtn").onclick = ()=>{
   downloadFile("you-memory.json", JSON.stringify(openExportData().json, null, 2), "application/json");
@@ -1894,6 +2205,7 @@ function setupSettingsLayout(){
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
     <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>
+    <label class="check-field"><input type="checkbox" id="showTokens"><span>消息底部显示 token</span></label>
     <label class="check-field"><input type="checkbox" id="setHaptics"><span>轻触感（切换和发送时轻轻震一下）</span></label>`;
   panelEls.appearance.appendChild(diy);
   // 记忆可调项卡
@@ -1912,10 +2224,18 @@ function setupSettingsLayout(){
   const ob=document.createElement("div"); ob.className="card";
   ob.innerHTML=`<h3 class="card-title">Ombre 联动</h3>
     <p class="hint">Ombre 管精选长期记忆，这里管原文现场。提炼好的卡片、你说“记住”的、情绪强烈的时刻和日记会自动写回，写之前先查重。</p>
-    <label class="field"><span>Ombre 的 MCP 地址</span>
+    <label class="field"><span>Ombre 的 MCP 主机地址</span>
       <input id="ombreUrl" placeholder="如 https://…/mcp"></label>
-    <label class="field"><span>令牌</span>
+    <label class="field"><span>连接类型</span>
+      <select id="ombreConnType">
+        <option value="httpStream">httpStream（远程推荐）</option>
+        <option value="streamableHttp">Streamable HTTP</option>
+        <option value="sse">SSE（旧式）</option>
+      </select></label>
+    <label class="field"><span>Bearer Token（令牌）</span>
       <input id="ombreToken" type="password" autocomplete="off"></label>
+    <label class="field"><span>自定义请求头（可选，每行一条）</span>
+      <textarea id="ombreHeaders" rows="2" placeholder="如 X-Name: value"></textarea></label>
     <div class="row"><button class="btn soft" id="ombreTestBtn">测试连接</button></div>
     <p class="hint" id="ombreTestResult"></p>
     <label class="check-field"><input type="checkbox" id="ombreAuto"><span>自动写回（配好地址、测通了再开）</span></label>
@@ -1971,11 +2291,17 @@ function numField(key,label,min,max,desc,step=1){
 function bindOmbreSettings(){
   const url=$("#ombreUrl"), token=$("#ombreToken");
   if(!url) return;
+  const conn=$("#ombreConnType"), hdrs=$("#ombreHeaders");
+  if(conn){ conn.value=S.ombreConnType||"httpStream";
+    conn.onchange=async()=>{ S.ombreConnType=conn.value; ombreToolsCache=null; await saveSettings(); }; }
+  if(hdrs){ hdrs.value=S.ombreHeaders||"";
+    hdrs.oninput=async()=>{ S.ombreHeaders=hdrs.value; ombreToolsCache=null; await saveSettings(); }; }
   url.value=S.ombreUrl||"";
-  url.onchange=async()=>{ S.ombreUrl=url.value.trim(); ombreToolsCache=null; await saveSettings(); renderOmbreStatus(); };
+  url.oninput=async()=>{ S.ombreUrl=url.value.trim(); ombreToolsCache=null; await saveSettings(); renderOmbreStatus(); };
   token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
+  token.oninput=async()=>{ if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); } };
   token.onchange=async()=>{
-    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); toast("令牌存好了，只在这台设备上"); }
+    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); await flushSettings(); toast("令牌存好了，只在这台设备上"); }
     token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
   };
   for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
@@ -2022,6 +2348,9 @@ function bindDiy(){
   sa.checked=S.showAvatar!==false; st.checked=S.showTime!==false;
   sa.onchange=async()=>{S.showAvatar=sa.checked;applyAppearance();await saveSettings();};
   st.onchange=async()=>{S.showTime=st.checked;applyAppearance();await saveSettings();};
+  const stk=$("#showTokens");
+  if(stk){ stk.checked=!!S.showTokens;
+    stk.onchange=async()=>{S.showTokens=stk.checked;await saveSettings();renderMessages();}; }
   const hp=$("#setHaptics");
   if(hp){ hp.checked=S.haptics!==false;
     hp.onchange=async()=>{S.haptics=hp.checked;await saveSettings();buzz(14);}; }
@@ -2032,7 +2361,7 @@ function bindMemorySettings(){
     growthEveryRounds:"growthEveryRounds",growthEverySummaries:"growthEverySummaries"};
   for(const [id,key] of Object.entries(map)){
     const el=$("#mem-"+id); if(!el)continue; el.value=S[key];
-    el.onchange=async()=>{ const n=Number(el.value);
+    el.oninput=async()=>{ const n=Number(el.value); if(el.value===""||!Number.isFinite(n)) return;
       S[key]= key==="topK"? (el.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)))): n;
       el.value=S[key]; await saveSettings();
       const old=$("#setTopK"); if(old&&key==="topK")old.value=S.topK; };
@@ -2093,8 +2422,9 @@ function setupServiceWorker() {
   if (!("serviceWorker" in navigator) || !location.protocol.startsWith("http")) return;
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    // 首次安装接管不刷新；已有旧版被新版替换时自动刷新一次拿到新界面。
-    if (hadController) reloadForNewShell();
+    // 不自动刷新：退后台回来被 reload 会丢输入和位置。新版下次冷启动自然生效，
+    // 想立刻换就在设置-关于点「检查更新」。
+    if (hadController) toast("新版界面已备好，下次打开就是新的（也可以在设置里检查更新）");
   });
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
     swRegistration = reg;
@@ -2103,8 +2433,7 @@ function setupServiceWorker() {
       if (!worker) return;
       worker.addEventListener("statechange", () => {
         if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          toast("新版到了，正在更新…");
-          worker.postMessage({ type: "SKIP_WAITING" });
+          toast("新版界面已备好，下次打开就是新的");
         }
       });
     });
@@ -2175,6 +2504,11 @@ function openProfileCard(){
     </div></div>`);
   $("#profileAvatar").onclick = ()=>$("#profileAvatarInput").click();
   $("#profileAvatarInput").onchange = e=>setAvatar("you", e.target.files[0]);
+  $("#profileName").oninput = async e=>{
+    S.nameYou = e.target.value.trim() || "幽";
+    const inp2 = $("#setNameYou"); if(inp2) inp2.value = S.nameYou;
+    await saveSettings(); renderAvatars(); updateStatus();
+  };
   $("#profileName").onchange = async e=>{
     S.nameYou = e.target.value.trim() || "幽";
     const inp = $("#setNameYou"); if(inp) inp.value = S.nameYou;
@@ -2329,7 +2663,8 @@ continue;
 if(act.tier === "confirm"){ await confirmAction(act, msg); continue; }
 try{
 const note = await runFreeAction(act);
-if(note){ await logActivity(act.name==="主动消息"?"proactive":"action", note.title, note.detail||"");
+if(note){ await logActivity(act.name==="主动消息"?"proactive":"action", note.title, note.detail||"",
+  note.detailFull?{detailFull:note.detailFull}:undefined);
 await noteOnMessage(msg, note.line); }
 }catch(e){
 await logActivity("action", "幽的动作没做成", act.name+"："+(e.message||e));
@@ -2372,11 +2707,11 @@ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); syncDra
 return {title:you+"恢复了默认头像", line:you+"把头像恢复成了默认。"};
 }
 case "写日记": {
-const v = {id:uid(), kind:"diary", title:String(a[0]||"无题").slice(0,60), body:String(a[1]||""), ts:Date.now(), byYou:true};
-if(!v.body.trim()) throw new Error("日记是空的");
-diary = [v, ...diary]; await dbPut("diary", v); renderDiary();
-if(S.ombreWriteDiary !== false){ const c=OC.diaryCandidate(v); if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{}); }
-return {title:you+"写了一篇日记", detail:"《"+v.title+"》", line:you+"写了一篇日记《"+v.title+"》，在日记页。"};
+const body = String(a[1]||"");
+if(!body.trim()) throw new Error("日记是空的");
+const v = await appendDiaryByYou(String(a[0]||"").slice(0,60), body);
+return {title:you+"写了今天的日记", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60),
+line:you+"写了今天的日记"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
 }
 case "钉记忆": case "取消钉记忆": {
 const c = findChunk(a[0]); if(!c) throw new Error("没找到这块记忆");
@@ -2492,12 +2827,21 @@ return;
 }
 box.innerHTML = ActionCore.groupByDay(list).map(g=>`
 <p class="activity-day">${esc(g.label)}</p>
-${g.items.map(e=>`<div class="item activity-item">
+${g.items.map(e=>`<button class="item activity-item" data-activity-id="${e.id}">
 <div class="activity-main"><h4>${esc(e.title)}</h4>
 ${e.detail?`<p>${esc(e.detail)}</p>`:""}
 ${e.approved===true?`<span class="tag-chip">你同意过</span>`:e.approved===false?`<span class="tag-chip">你没同意</span>`:""}</div>
 <time>${new Date(e.ts).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})}</time>
-</div>`).join("")}`).join("");
+</button>`).join("")}`).join("");
+box.querySelectorAll("[data-activity-id]").forEach(el=>el.onclick=()=>{
+const e = activity.find(x=>x.id===el.dataset.activityId); if(!e) return;
+showModal(`<h3>${esc(e.title)}</h3>
+<p class="hint">${new Date(e.ts).toLocaleString("zh-CN",{hour12:false})}${e.approved===true?" · 你同意过":e.approved===false?" · 你没同意":""}</p>
+${e.detail?`<p class="full">${esc(e.detail)}</p>`:""}
+${e.detailFull?`<p class="full activity-full">${esc(e.detailFull)}</p>`:""}
+<div class="row"><button class="btn soft" id="actDetailClose">关闭</button></div>`);
+$("#actDetailClose").onclick = closeModal;
+});
 }
 function setupActivity(){
 $$("#activityFilters button").forEach(b=>b.onclick=()=>{
@@ -2558,8 +2902,8 @@ syncDrawer();
 function restoreDraft(){
 try{
 const d = localStorage.getItem("you-home-draft");
-if(d){ const box=$("#inputBox"); box.value=d;
-box.style.height="auto"; box.style.height=Math.min(box.scrollHeight,130)+"px"; }
+if(d){ const box=$("#inputBox"); box.value=d; autoGrowInput(); }
+syncComposer();
 }catch(_){}
 }
 /* 主动消息设置卡（七道也能改，与幽改的以最新为准） */
@@ -2595,9 +2939,17 @@ $("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Num
 (async ()=>{
   await openDB(); await loadSettings();
   applyTheme(); bindSettings(); setupSettingsLayout(); setupProactiveCard(); setupModelFetchers(); bindLinkage(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
-  await loadMemState(); await loadChunks();
+  await loadMemState(); await loadChunks(); await loadOmbre();
+  await loadActivity(); await loadReminders();
   await loadMessages(); await loadMemories(); await loadDiary();
-  renderPalace(); updateStorageStatus();
+  setupDrawer(); setupActivity(); setupMcpDraft(); watchKeyboard(); restoreDraft(); syncComposer();
+  renderPalace(); renderOmbreStatus(); updateStorageStatus();
+  restoreUiState();
+  const sp=$("#splash");
+  if(sp){ if(document.documentElement.classList.contains("no-splash")) sp.remove();
+    else { sp.addEventListener("click",()=>sp.remove()); setTimeout(()=>sp.remove(), 1100); } }
+  checkReminders(); setInterval(checkReminders, 60000);
   ingestNewMessages(false).catch(()=>{});
+  if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
   setupServiceWorker();
 })();

@@ -131,7 +131,16 @@ const d = new Date(now), cur = d.getHours() * 60 + d.getMinutes();
 return a <= b? (cur >= a && cur < b): (cur >= a || cur < b);
 }
 
-const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, groupByDay, inWindow, splitArgs};
+/* 动向参数摘要脱敏：令牌/钥匙类打码，长值截断 */
+function summarizeArgs(args) {
+const clean = {};
+for (const [k, v] of Object.entries(args || {})) {
+if (/token|key|secret|password|authorization/i.test(k)) clean[k] = "•••";
+else clean[k] = typeof v === "string"? v.slice(0, 60): v;
+}
+return JSON.stringify(clean).slice(0, 200);
+}
+const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, groupByDay, inWindow, splitArgs, summarizeArgs};
 if (typeof module!== "undefined" && module.exports) module.exports = api;
 root.ActionCore = api;
 })(typeof window!== "undefined"? window: globalThis);

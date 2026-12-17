@@ -7,10 +7,6 @@
   "scope": ".",
   "id": ".",
   "display": "standalone",
-  "display_override": [
-    "fullscreen",
-    "standalone"
-  ],
   "orientation": "portrait",
   "background_color": "#faf6ec",
   "theme_color": "#faf6ec",
