@@ -13,6 +13,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon.svg">
+<script>/* 开场只在首次/版本更新后播一次；后台切回、清内存重进都不重播 */
+try{if(localStorage.getItem("you-home-splash")==="v11")document.documentElement.classList.add("no-splash");
+else localStorage.setItem("you-home-splash","v11");}catch(_){}</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -38,11 +41,17 @@
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 8l5-5 5 5M4.5 20h15"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h16"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/></symbol>
     <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5.6-3.7l-3 3 1 2.6 2.6 1a4 4 0 0 1-5.2 4.4L7 22.3a2.1 2.1 0 0 1-3-3l8.5-8.5a4 4 0 0 1 2-4.3Z"/></symbol>
   </defs>
 </svg>
 
 <header id="topbar">
+  <button id="drawerBtn" class="round-btn drawer-btn" aria-label="打开侧边栏" title="侧边栏">
+    <svg class="ic"><use href="#i-menu"/></svg>
+  </button>
   <div class="who">
     <button class="avatar serif tap" id="topAvatar" aria-label="幽的资料卡" title="幽的资料卡">幽</button>
     <div class="who-text">
@@ -60,6 +69,38 @@
   </div>
 </header>
 
+
+<div id="drawerScrim" class="hidden"></div>
+<aside id="drawer" aria-label="侧边栏" aria-hidden="true">
+  <button class="drawer-profile tap" id="drawerProfile" aria-label="幽的资料卡">
+    <span class="avatar serif" id="drawerAvatar">幽</span>
+    <span class="drawer-profile-text">
+      <span class="drawer-name serif" id="drawerName">幽</span>
+      <span class="drawer-sub" id="drawerSub">我们的家</span>
+    </span>
+    <svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg>
+  </button>
+  <nav class="drawer-nav" aria-label="版块">
+    <button data-page="chat"><svg class="ic"><use href="#i-chat"/></svg><span>聊天</span></button>
+    <button data-page="memory"><svg class="ic"><use href="#i-book"/></svg><span>记忆</span></button>
+    <button data-page="diary"><svg class="ic"><use href="#i-pen"/></svg><span>日记</span></button>
+    <button data-page="activity"><svg class="ic"><use href="#i-activity"/></svg><span>动向</span></button>
+    <button data-page="settings"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button>
+  </nav>
+  <p class="drawer-label">快捷入口</p>
+  <nav class="drawer-nav drawer-quick" aria-label="快捷入口">
+    <button data-go-settings="appearance"><svg class="ic"><use href="#i-palette"/></svg><span>外观</span></button>
+    <button data-go-settings="api"><svg class="ic"><use href="#i-tool"/></svg><span>API 设置</span></button>
+    <button data-go-settings="memory"><svg class="ic"><use href="#i-book"/></svg><span>记忆设置</span></button>
+    <button data-go-settings="data"><svg class="ic"><use href="#i-download"/></svg><span>数据与备份</span></button>
+    <button data-go-settings="about"><svg class="ic"><use href="#i-search"/></svg><span>关于</span></button>
+  </nav>
+  <p class="drawer-label">以后会有的</p>
+  <div class="drawer-soon">
+    <span>云同步</span><span>主动推送到通知栏</span><span>语音通话</span>
+    <p>还没做，不假装能用。做好了会出现在这里。</p>
+  </div>
+</aside>
 <main id="pages">
   <!-- 聊天 -->
   <section id="page-chat" class="page active">
@@ -154,6 +195,23 @@
       </button>
     </div>
     <div id="diaryList" class="list"></div>
+  </section>
+
+
+  <!-- 动向 -->
+  <section id="page-activity" class="page">
+    <div class="page-head">
+      <h2 class="serif">动向</h2>
+      <p class="hint">幽动过什么、系统发生过什么，都记在这里。</p>
+    </div>
+    <nav id="activityFilters" class="palace-tabs" aria-label="动向筛选">
+      <button data-filter="all" class="active">全部</button>
+      <button data-filter="action">他的动作</button>
+      <button data-filter="proactive">主动消息</button>
+      <button data-filter="system">做梦与写回</button>
+    </nav>
+    <div id="activityList" class="list"></div>
+    <button class="btn danger activity-clear" id="activityClear">清空动向记录</button>
   </section>
 
   <!-- 设置 -->
@@ -352,6 +410,9 @@
   <button data-page="diary">
     <svg class="ic"><use href="#i-pen"/></svg><span>日记</span>
   </button>
+  <button data-page="activity">
+    <svg class="ic"><use href="#i-activity"/></svg><span>动向</span>
+  </button>
   <button data-page="settings">
     <svg class="ic"><use href="#i-gear"/></svg><span>设置</span>
   </button>
@@ -370,6 +431,7 @@
 <script src="memory-core.js"></script>
 <script src="ombre-core.js"></script>
 <script src="chat-core.js"></script>
+<script src="action-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

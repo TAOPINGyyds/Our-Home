@@ -12,7 +12,7 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove(
 /* ---------- IndexedDB ---------- */
 let db;
 function openDB(){ return new Promise((res, rej)=>{
-  const r = indexedDB.open("you-home", 4);
+  const r = indexedDB.open("you-home", 5);
   r.onupgradeneeded = () => { const d=r.result;
     if(!d.objectStoreNames.contains("messages")) d.createObjectStore("messages",{keyPath:"id"});
     if(!d.objectStoreNames.contains("memories")) d.createObjectStore("memories",{keyPath:"id"});
@@ -24,6 +24,8 @@ function openDB(){ return new Promise((res, rej)=>{
     if(!d.objectStoreNames.contains("ombreQueue")) d.createObjectStore("ombreQueue",{keyPath:"id"});
     if(!d.objectStoreNames.contains("ombreLedger")) d.createObjectStore("ombreLedger",{keyPath:"hash"});
     if(!d.objectStoreNames.contains("ombreMirror")) d.createObjectStore("ombreMirror",{keyPath:"hash"});
+    if(!d.objectStoreNames.contains("activity")) d.createObjectStore("activity",{keyPath:"id"});
+    if(!d.objectStoreNames.contains("reminders")) d.createObjectStore("reminders",{keyPath:"id"});
   };
   r.onsuccess = ()=>{ db=r.result; res(); };
   r.onerror = ()=>rej(r.error);
@@ -55,7 +57,8 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
   ombreUrl:"", ombreToken:"", ombreAuto:false,
-  ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true };
+  ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
+  proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3 };
 let S = {...DEFAULTS};
 async function loadSettings(){
   let fromDb = {};
@@ -158,7 +161,7 @@ $("#themeBtn").onclick = () => { buzz();
 };
 
 /* ---------- 页签 ---------- */
-const PAGE_ORDER = ["chat","memory","diary","settings"];
+const PAGE_ORDER = ["chat","memory","diary","activity","settings"];
 let currentPage = "chat";
 function goPage(name, animate=true){
   if(!PAGE_ORDER.includes(name)) name = "chat";
@@ -166,6 +169,8 @@ function goPage(name, animate=true){
   currentPage = name;
   document.body.dataset.navDir = dir;
   $$("#tabbar button").forEach(x=>x.classList.toggle("active", x.dataset.page===name));
+  $$("#drawer .drawer-nav button[data-page]").forEach(x=>x.classList.toggle("active", x.dataset.page===name));
+  if(name==="activity") renderActivity();
   $$(".page").forEach(p=>{
     const on = p.id === "page-"+name;
     p.classList.toggle("active", on);
@@ -256,6 +261,7 @@ function renderMessages(){
       <div class="msg-main">
       <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time>${fmtTime(m.ts)}</time></div>
       ${bodyHTML(m)}
+      ${actionNotesHTML(m)}
       ${recalledHTML(m)}
       <div class="actions">
         ${versionSwitcherHTML(m)}
@@ -404,11 +410,12 @@ $("#inputBox").addEventListener("keydown", e=>{
 $("#inputBox").addEventListener("focus", ()=> setTimeout(()=>scrollChat(true), 260));
 $("#inputBox").addEventListener("input", e=>{
   e.target.style.height="auto"; e.target.style.height=Math.min(e.target.scrollHeight,130)+"px";
+  try{ localStorage.setItem("you-home-draft", e.target.value); }catch(_){}
 });
 async function submitInput(){
   const text = $("#inputBox").value.trim();
   if((!text && !pendingAttach) || sending) return;
-  $("#inputBox").value=""; $("#inputBox").style.height="auto";
+  $("#inputBox").value=""; $("#inputBox").style.height="auto"; try{ localStorage.removeItem("you-home-draft"); }catch(_){}
   const media = pendingAttach; pendingAttach=null;
   $("#attachPreview").classList.add("hidden"); $("#attachPreview").innerHTML="";
   await sendUser(text, media);
@@ -432,6 +439,7 @@ function historyForApi(recall, beforeIdx){
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(recall && recall.injection) blocks.push(recall.injection);
+  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}));
   blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
   if(blocks.length)
     return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
@@ -458,11 +466,13 @@ async function replyFromYou(opts){
   if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
   let failed = false;
   try{
-    const onText = t => { if(bodyEl()) bodyEl().textContent = stripPrivateForDisplay(t); scrollChat(); };
+    const onText = t => { if(bodyEl()) bodyEl().textContent = ActionCore.stripForDisplay(stripPrivateForDisplay(t)); scrollChat(); };
     const full = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
                               : await demoReply(onText, beforeIdx);
     const sealed = await extractAndSealPrivate(full || "");
-    const text = sealed || "（幽没有回复，检查一下网关设置）";
+    const parsed = ActionCore.parseActions(sealed || "");
+    const text = parsed.text || (parsed.actions.length ? "" : "（幽没有回复，检查一下网关设置）");
+    draft._pendingActions = parsed.actions.slice(0,3);
     if(target){
       ChatCore.addVersion(draft, {text, ts:Date.now(),
         recalled:recall.selected, recallDiag:recall.diag, ombreDiag:undefined});
@@ -505,6 +515,7 @@ async function replyFromYou(opts){
   }
   draft.streaming = false;
   await dbPut("messages", draft); renderMessages();
+  if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; executeActions(acts, draft).catch(()=>{}); } else delete draft._pendingActions;
   sending = false; $("#sendBtn").disabled = false;
   renderPalaceStats();
   if(target){
@@ -988,6 +999,7 @@ dreamLogs.unshift(log); await dbPut("dreamLogs", log);
 for(const old of dreamLogs.slice(30)){ await dbDel("dreamLogs", old.id);}
 dreamLogs = dreamLogs.slice(0,30);
 renderPalace();
+logActivity("system","幽做了一次梦", log.note);
 if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦完成：" + log.note;
 if(manual) toast("做梦整理完成");
 if(S.ombreWriteCards !== false && dreamAdded.length)
@@ -1512,6 +1524,7 @@ async function processOmbreQueue(manual){
     ombreProcessing = false;
     renderOmbreStatus();
   }
+  for(const e of events) logActivity("system", "记忆写回 Ombre", e.title+"："+e.reason).catch(()=>{});
   return events;
 }
 async function testOmbreConnection(){
@@ -1644,7 +1657,7 @@ $("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
 /* ---------- 备份 ---------- */
 $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
-    messages, memories, diary, chunks, dreamLogs, persona, memState,
+    messages, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
     ombreLedger, ombreMirror,
     settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"",
               mcpServers:S.mcpServers.map(s=>({...s, token:""}))}};
@@ -1687,8 +1700,10 @@ $("#importBackup").onchange = async e=>{
     if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
     if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
     await loadMemState(); await loadChunks(); await loadOmbre();
-  await loadMessages(); await loadMemories(); await loadDiary();
-  renderPalace(); updateStorageStatus();
+  await loadMessages(); await loadMemories(); await loadDiary(); await loadActivity(); await loadReminders();
+  renderPalace(); updateStorageStatus(); setupDrawer(); setupActivity(); restoreDraft(); checkReminders(); setInterval(checkReminders, 60000);
+  goPage((location.hash||"").slice(1) || "chat", false);
+  const sp=$("#splash"); if(sp){ sp.addEventListener("click",()=>sp.remove()); setTimeout(()=>sp.remove(), 1100); }
   goPage((location.hash||"").slice(1) || "chat", false);
   setTimeout(()=>{ const sp=$("#splash"); if(sp) sp.remove(); }, 1000); renderOmbreStatus();
   ingestNewMessages(false).catch(()=>{});
@@ -1700,7 +1715,7 @@ $("#importBackup").onchange = async e=>{
 };
 $("#clearBtn").onclick = async ()=>{
   if(!confirm("真的清空这台设备上的聊天、记忆和日记吗？清空前建议先导出备份。")) return;
-  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror"]) await dbClear(s);
+  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders"]) await dbClear(s); activity=[]; reminders=[];
   ombreQueue=[]; ombreLedger=[]; ombreMirror=[]; renderOmbreStatus(); chunks=[]; dreamLogs=[]; persona={workingMemory:"",stance:"",imprint:"",updatedAt:0}; await savePersona();
   memState = {cursorTs:0,lastRun:0,lastNote:"",ingestCursorMsgId:"",ingestCursorTs:0,dreamCursorTs:0,recentInjected:[],lastDreamAt:0}; await saveMemState();
   await loadMemState(); await loadChunks();
@@ -2273,10 +2288,313 @@ function setupModelFetchers(){
   }
 }
 
+
+/* ---------- 幽的动作层：能力清单注入 + 标记执行 + 动向记录 ----------
+   权限（七道定）：删记忆、清空数据要点头；其他随手；钥匙永远够不着。 */
+let activity = [], reminders = [], activityFilter = "all";
+async function loadActivity(){ try{ activity = (await dbAll("activity")).sort((a,b)=>b.ts-a.ts); }catch(_){ activity=[]; } }
+async function loadReminders(){ try{ reminders = (await dbAll("reminders")).sort((a,b)=>a.at-b.at); }catch(_){ reminders=[]; } }
+async function logActivity(kind, title, detail, extra){
+const e = {id:uid(), ts:Date.now(), kind, title, detail:detail||"", ...(extra||{})};
+activity.unshift(e);
+try{ await dbPut("activity", e); }catch(_){}
+for(const old of activity.slice(500)){ try{ await dbDel("activity", old.id); }catch(_){} }
+activity = activity.slice(0,500);
+if(currentPage==="activity") renderActivity();
+return e;
+}
+function actionNotesHTML(m){
+if(!m.actionNotes || !m.actionNotes.length) return "";
+return m.actionNotes.map(n=>`<p class="action-note">${esc(n)}</p>`).join("");
+}
+async function noteOnMessage(msg, note){
+if(!msg) return;
+msg.actionNotes = [...(msg.actionNotes||[]), note];
+if(msg.versions && msg.versions[msg.verIdx]) msg.versions[msg.verIdx].actionNotes = msg.actionNotes;
+try{ await dbPut("messages", msg); }catch(_){}
+renderMessages();
+}
+function findChunk(q){
+q = String(q||"").trim(); if(!q) return null;
+return chunks.find(c=>c.chunkId===q) || chunks.find(c=>c.validity!=="superseded" && c.text.includes(q)) || null;
+}
+const THEME_BY_NAME = {"暖纸":"a","留白":"b","夜灯":"c","自动":"auto","a":"a","b":"b","c":"c","A":"a","B":"b","C":"c"};
+async function executeActions(actions, msg){
+for(const act of actions){
+if(!act.known){
+await logActivity("action", "幽想做一件没开放的事", "动作「"+act.name+"」不在能力清单里，已忽略。");
+await noteOnMessage(msg, (S.nameYou||"幽")+"想做的「"+act.name+"」还没开放，没执行。");
+continue;
+}
+if(act.tier === "confirm"){ await confirmAction(act, msg); continue; }
+try{
+const note = await runFreeAction(act);
+if(note){ await logActivity(act.name==="主动消息"?"proactive":"action", note.title, note.detail||"");
+await noteOnMessage(msg, note.line); }
+}catch(e){
+await logActivity("action", "幽的动作没做成", act.name+"："+(e.message||e));
+await noteOnMessage(msg, (S.nameYou||"幽")+"想"+act.name+"，没做成。");
+}
+}
+}
+async function runFreeAction(act){
+const you = S.nameYou||"幽", a = act.args;
+switch(act.name){
+case "换主题": {
+const t = THEME_BY_NAME[a[0]]; if(!t) throw new Error("不认识这个主题");
+S.theme = t; await saveSettings(); applyTheme();
+const sel=$("#setTheme"); if(sel) sel.value=t;
+return {title:you+"换了主题", detail:THEME_LABEL[t], line:you+"把主题换成了"+THEME_LABEL[t]+"。"};
+}
+case "调外观": {
+if(a[0]==="字号"){
+const map={"小":"small","标准":"standard","大":"large"};
+if(!map[a[1]]) throw new Error("字号只有小/标准/大");
+S.fontScale = map[a[1]]; S.diyFontSize = a[1]==="大"?16.5:a[1]==="小"?14:15;
+await saveSettings(); applyTheme();
+return {title:you+"调了字号", detail:a[1], line:you+"把字号调成了"+a[1]+"。"};
+}
+if(a[0]==="回复样子"){
+await setReplyStyle(a[1]==="整段"?"whole":"short");
+return {title:you+"改了回复样子", detail:a[1], line:you+"把回复样子改成了"+a[1]+"。"};
+}
+throw new Error("这个外观项还不能调");
+}
+case "改名字": {
+const n = String(a[0]||"").trim().slice(0,12); if(!n) throw new Error("名字是空的");
+const old = S.nameYou; S.nameYou = n; await saveSettings(); renderAvatars(); renderMessages(); updateStatus(); syncDrawer();
+const inp=$("#setNameYou"); if(inp) inp.value=n;
+return {title:old+"改了自己的名字", detail:"现在叫「"+n+"」", line:old+"把自己的名字改成了「"+n+"」。"};
+}
+case "换头像": {
+if(a[0]!=="默认") throw new Error("他没法凭空生成新头像，只能恢复默认");
+S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); syncDrawer();
+return {title:you+"恢复了默认头像", line:you+"把头像恢复成了默认。"};
+}
+case "写日记": {
+const v = {id:uid(), kind:"diary", title:String(a[0]||"无题").slice(0,60), body:String(a[1]||""), ts:Date.now(), byYou:true};
+if(!v.body.trim()) throw new Error("日记是空的");
+diary = [v, ...diary]; await dbPut("diary", v); renderDiary();
+if(S.ombreWriteDiary !== false){ const c=OC.diaryCandidate(v); if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{}); }
+return {title:you+"写了一篇日记", detail:"《"+v.title+"》", line:you+"写了一篇日记《"+v.title+"》，在日记页。"};
+}
+case "钉记忆": case "取消钉记忆": {
+const c = findChunk(a[0]); if(!c) throw new Error("没找到这块记忆");
+c.pinned = act.name==="钉记忆"; await dbPut("chunks", c); renderPalace();
+return {title:you+(c.pinned?"钉住了一块记忆":"取消钉了一块记忆"), detail:chunkTitle(c),
+line:you+(c.pinned?"钉住":"取消钉住")+"了一块记忆：「"+chunkTitle(c)+"」。"};
+}
+case "记成长": {
+const t = String(a[0]||"").trim(); if(!t) throw new Error("内容是空的");
+await addGrowth(t, "自我"); renderPalace();
+return {title:you+"记了一条成长轨迹", detail:t.slice(0,60), line:you+"记了一条成长轨迹。"};
+}
+case "设提醒": {
+const at = Date.parse(String(a[0]||"").replace(" ","T"));
+if(!at || at < Date.now()-60000) throw new Error("时间没看懂或已过去");
+const r = {id:uid(), at, text:String(a[1]||"提醒").slice(0,120), done:false, byYou:true};
+reminders.push(r); reminders.sort((x,y)=>x.at-y.at); await dbPut("reminders", r);
+return {title:you+"设了一个提醒", detail:fmtTime(at)+" · "+r.text,
+line:you+"设了提醒："+fmtTime(at)+"「"+r.text+"」（到点在应用里提醒）。"};
+}
+case "主动消息设置": {
+const [k,v] = a;
+if(k==="开关") S.proactiveEnabled = /开|true|on/i.test(v||"");
+else if(k==="开始" && /^\d{1,2}:\d{2}$/.test(v)) S.proactiveStart = v;
+else if(k==="结束" && /^\d{1,2}:\d{2}$/.test(v)) S.proactiveEnd = v;
+else if(k==="每天最多") S.proactiveMax = Math.min(10, Math.max(0, Number(v)||0));
+else throw new Error("这个主动消息设置项不认识");
+await saveSettings(); syncProactiveSettings();
+return {title:you+"改了主动消息设置", detail:k+" → "+v, line:you+"把主动消息的"+k+"改成了"+v+"。"};
+}
+case "主动消息": {
+const text = String(a[0]||"").trim(); if(!text) throw new Error("内容是空的");
+if(S.proactiveEnabled===false) throw new Error("主动消息关着");
+if(!ActionCore.inWindow(Date.now(), S.proactiveStart, S.proactiveEnd)) throw new Error("不在主动消息时段里");
+const today = activity.filter(e=>e.kind==="proactive" && new Date(e.ts).toDateString()===new Date().toDateString()).length;
+if(today >= (Number(S.proactiveMax)||3)) throw new Error("今天主动消息已到上限");
+const m = {id:uid(), role:"you", text, ts:Date.now(), proactive:true};
+messages.push(m); await dbPut("messages", m); ChatCore.ensureVersions(m); await dbPut("messages", m);
+renderMessages(); scrollChat(true);
+return {title:you+"主动找你了", detail:text.slice(0,60), line:you+"主动发来一条消息。"};
+}
+case "改设置": {
+const [k,v] = a;
+if(k==="模型"){ S.model = String(v||"").slice(0,80); }
+else if(k==="回复样子"){ await setReplyStyle(v==="整段"?"whole":"short"); }
+else if(k==="每轮想起几块"){ S.topK = Math.min(12, Math.max(0, Math.round(Number(v)||0))); }
+else throw new Error("这个设置项他不能改（钥匙类永远不能）");
+await saveSettings(); updateStatus();
+return {title:you+"改了设置", detail:k+" → "+v, line:you+"把"+k+"改成了"+v+"。"};
+}
+}
+throw new Error("未知动作");
+}
+/* 需点头档：弹确认卡，同意才执行，拒绝记动向 */
+function confirmAction(act, msg){
+return new Promise(resolve=>{
+const you = S.nameYou||"幽";
+let desc = "", run = null;
+if(act.name==="删记忆"){
+const c = findChunk(act.args[0]);
+desc = c ? "删掉这块记忆：「"+chunkTitle(c)+"」" : "他想删一块记忆，但没找到对应的。";
+run = async ()=>{ if(c){ chunks = chunks.filter(x=>x.chunkId!==c.chunkId); await dbDel("chunks", c.chunkId); renderPalace(); } };
+}else if(act.name==="清空数据"){
+desc = "清空这台设备上的聊天、记忆、日记和动向（设置和钥匙保留）。清空前建议先导出备份。";
+run = async ()=>{
+for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders"]) await dbClear(s);
+activity=[]; reminders=[]; chunks=[]; dreamLogs=[]; ombreQueue=[]; ombreLedger=[]; ombreMirror=[];
+await loadMessages(); await loadMemories(); await loadDiary(); renderPalace(); renderActivity();
+};
+}else if(act.name==="清空动向"){
+desc = "清空全部动向记录。";
+run = async ()=>{ await dbClear("activity"); activity=[]; renderActivity(); };
+}
+showModal(`<h3>${esc(you)}想做一件事，要你点头</h3>
+<p class="full">${esc(desc)}</p>
+<div class="row"><button class="btn primary" id="actApprove">同意</button>
+<button class="btn soft" id="actReject">先不要</button></div>`);
+$("#actApprove").onclick = async ()=>{
+closeModal();
+try{ await run();
+await logActivity("action", you+"的请求你同意了", desc, {approved:true});
+await noteOnMessage(msg, "你同意了，"+you+"已经"+act.name+"。");
+}catch(e){ await logActivity("action", you+"的动作没做成", act.name+"："+(e.message||e), {approved:true}); }
+resolve();
+};
+$("#actReject").onclick = async ()=>{
+closeModal();
+await logActivity("action", you+"的请求你没同意", desc, {approved:false});
+await noteOnMessage(msg, "你没同意，"+you+"没有"+act.name+"。");
+resolve();
+};
+});
+}
+/* 提醒到点：应用内提示 + 动向 */
+async function checkReminders(){
+const now = Date.now();
+for(const r of reminders.filter(x=>!x.done && x.at<=now)){
+r.done = true; try{ await dbPut("reminders", r); }catch(_){}
+toast("提醒："+r.text); buzz(30);
+await logActivity("system", "提醒到点了", r.text);
+const m = {id:uid(), role:"you", text:"提醒你一下："+r.text, ts:Date.now(), proactive:true};
+messages.push(m); ChatCore.ensureVersions(m); await dbPut("messages", m); renderMessages();
+}
+}
+/* 动向页 */
+function renderActivity(){
+const box = $("#activityList"); if(!box) return;
+const list = activity.filter(e=>activityFilter==="all" || e.kind===activityFilter
+|| (activityFilter==="system" && e.kind==="system"));
+if(!list.length){
+box.innerHTML = `<div class="empty">还没有动向。<br>${esc(S.nameYou||"幽")}换主题、写日记、做梦这些事都会记在这里。</div>`;
+return;
+}
+box.innerHTML = ActionCore.groupByDay(list).map(g=>`
+<p class="activity-day">${esc(g.label)}</p>
+${g.items.map(e=>`<div class="item activity-item">
+<div class="activity-main"><h4>${esc(e.title)}</h4>
+${e.detail?`<p>${esc(e.detail)}</p>`:""}
+${e.approved===true?`<span class="tag-chip">你同意过</span>`:e.approved===false?`<span class="tag-chip">你没同意</span>`:""}</div>
+<time>${new Date(e.ts).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})}</time>
+</div>`).join("")}`).join("");
+}
+function setupActivity(){
+$$("#activityFilters button").forEach(b=>b.onclick=()=>{
+buzz(); activityFilter = b.dataset.filter;
+$$("#activityFilters button").forEach(x=>x.classList.toggle("active", x===b));
+renderActivity();
+});
+const clr = $("#activityClear");
+if(clr) clr.onclick = async ()=>{
+if(!confirm("清空全部动向记录吗？")) return;
+await dbClear("activity"); activity=[]; renderActivity(); toast("动向已清空");
+};
+renderActivity();
+}
+/* 侧边栏抽屉：像 Muse app，底栏的东西这里都能点 */
+function syncDrawer(){
+const av=$("#drawerAvatar"), nm=$("#drawerName"), sub=$("#drawerSub");
+if(av) av.innerHTML = avatarHTML("you");
+if(nm) nm.textContent = S.nameYou||"幽";
+if(sub) sub.textContent = S.gatewayUrl ? (S.model||"已连上网关") : "还没连上网关";
+}
+function openDrawer(){
+syncDrawer();
+$("#drawer").classList.add("open"); $("#drawer").setAttribute("aria-hidden","false");
+$("#drawerScrim").classList.remove("hidden");
+requestAnimationFrame(()=>$("#drawerScrim").classList.add("show"));
+}
+function closeDrawer(){
+$("#drawer").classList.remove("open"); $("#drawer").setAttribute("aria-hidden","true");
+const sc=$("#drawerScrim"); sc.classList.remove("show");
+setTimeout(()=>sc.classList.add("hidden"), 240);
+}
+function setupDrawer(){
+$("#drawerBtn").onclick = ()=>{ buzz(); openDrawer(); };
+$("#drawerScrim").onclick = closeDrawer;
+$("#drawerProfile").onclick = ()=>{ buzz(); closeDrawer(); openProfileCard(); };
+$$("#drawer .drawer-nav button[data-page]").forEach(b=>b.onclick=()=>{
+buzz(); closeDrawer(); goPage(b.dataset.page);
+});
+$$("#drawer [data-go-settings]").forEach(b=>b.onclick=()=>{
+buzz(); closeDrawer(); goSettings(b.dataset.goSettings);
+});
+/* 左边缘右滑打开、抽屉上左滑关闭 */
+let tx=null, ty=null;
+document.addEventListener("touchstart", e=>{
+const t=e.touches[0]; tx=t.clientX; ty=t.clientY;
+},{passive:true});
+document.addEventListener("touchend", e=>{
+if(tx==null) return;
+const t=e.changedTouches[0], dx=t.clientX-tx, dy=Math.abs(t.clientY-ty);
+const open=$("#drawer").classList.contains("open");
+if(!open && tx<24 && dx>56 && dy<64) openDrawer();
+if(open && dx<-56 && dy<64) closeDrawer();
+tx=null;
+},{passive:true});
+syncDrawer();
+}
+function restoreDraft(){
+try{
+const d = localStorage.getItem("you-home-draft");
+if(d){ const box=$("#inputBox"); box.value=d;
+box.style.height="auto"; box.style.height=Math.min(box.scrollHeight,130)+"px"; }
+}catch(_){}
+}
+/* 主动消息设置卡（七道也能改，与幽改的以最新为准） */
+function syncProactiveSettings(){
+const en=$("#proactiveEnabled"), st=$("#proactiveStart"), en2=$("#proactiveEnd"), mx=$("#proactiveMax");
+if(en) en.checked = S.proactiveEnabled!==false;
+if(st) st.value = S.proactiveStart||"12:00";
+if(en2) en2.value = S.proactiveEnd||"04:00";
+if(mx) mx.value = S.proactiveMax==null?3:S.proactiveMax;
+}
+function setupProactiveCard(){
+const page=$("#page-settings"); if(!page || $("#proactiveCard")) return;
+const card=document.createElement("div"); card.className="card"; card.id="proactiveCard";
+card.innerHTML=`<h3 class="card-title">主动消息</h3>
+<p class="hint">${esc(S.nameYou||"幽")}可以自己决定什么时候主动找你，你也能在这里定规矩。谁改的以最新为准，都会记进动向。现在主动消息只出现在应用里，还推不到通知栏。</p>
+<label class="check-field"><input type="checkbox" id="proactiveEnabled"><span>允许他主动找我</span></label>
+<label class="field"><span>可以找我的时段（开始）</span><input type="time" id="proactiveStart"></label>
+<label class="field"><span>可以找我的时段（结束，可跨夜）</span><input type="time" id="proactiveEnd"></label>
+<label class="field"><span>每天最多几条</span><input type="number" id="proactiveMax" min="0" max="10" step="1"></label>`;
+const panels=page.querySelectorAll(".settings-panel");
+const about=[...panels].find(p=>p.dataset.panel==="about");
+(about||page).appendChild(card);
+syncProactiveSettings();
+const save=async (what)=>{ await saveSettings(); await logActivity("action","你改了主动消息设置",what); };
+$("#proactiveEnabled").onchange=async e=>{ S.proactiveEnabled=e.target.checked; await save("开关 → "+(e.target.checked?"开":"关")); };
+$("#proactiveStart").onchange=async e=>{ S.proactiveStart=e.target.value; await save("开始 → "+e.target.value); };
+$("#proactiveEnd").onchange=async e=>{ S.proactiveEnd=e.target.value; await save("结束 → "+e.target.value); };
+$("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Number(e.target.value)||0)); e.target.value=S.proactiveMax; await save("每天最多 → "+S.proactiveMax); };
+}
+
+
 /* ---------- 启动 ---------- */
 (async ()=>{
   await openDB(); await loadSettings();
-  applyTheme(); bindSettings(); setupSettingsLayout(); setupModelFetchers(); bindLinkage(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
+  applyTheme(); bindSettings(); setupSettingsLayout(); setupProactiveCard(); setupModelFetchers(); bindLinkage(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
   await loadMemState(); await loadChunks();
   await loadMessages(); await loadMemories(); await loadDiary();
   renderPalace(); updateStorageStatus();

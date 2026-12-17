@@ -1,0 +1,137 @@
+"use strict";
+/* 幽的动作层纯逻辑：隐藏标记协议解析 / 权限分档 / 动向分组。
+协议形如 [[动作:换主题|夜灯]]，参数里 | 与]] 用 \| 与 \]\] 转义，\n 表示换行。
+只认白名单动作；未知动作不执行、只记动向。钥匙类字段不在协议里，永远够不着。 */
+(function (root) {
+
+const ACTIONS = {
+"换主题": { tier: "free", args: ["主题"]},
+"调外观": { tier: "free", args: ["项目", "档位"]},
+"改名字": { tier: "free", args: ["新名字"]},
+"换头像": { tier: "free", args: ["方式"]},
+"写日记": { tier: "free", args: ["标题", "正文"]},
+"钉记忆": { tier: "free", args: ["碎片id或关键词"]},
+"取消钉记忆": { tier: "free", args: ["碎片id或关键词"]},
+"记成长": { tier: "free", args: ["内容"]},
+"设提醒": { tier: "free", args: ["时间", "内容"]},
+"主动消息设置": { tier: "free", args: ["项目", "值"]},
+"主动消息": { tier: "free", args: ["内容"]},
+"改设置": { tier: "free", args: ["项目", "值"]},
+"删记忆": { tier: "confirm", args: ["碎片id或关键词"]},
+"清空数据": { tier: "confirm", args: ["范围"]},
+"清空动向": { tier: "confirm", args: []}
+};
+
+function unescapeArg(s) {
+return String(s)
+.replace(/\\n/g, "\n")
+.replace(/\\\|/g, "|")
+.replace(/\\\]/g, "]")
+.replace(/\\\\/g, "\\")
+.trim();
+}
+/* 按未转义的 | 切参数 */
+function splitArgs(s) {
+const out = []; let cur = "";
+for (let i = 0; i < s.length; i++) {
+if (s[i] === "\\" && i + 1 < s.length) { cur += s[i] + s[i + 1]; i++; continue;}
+if (s[i] === "|") { out.push(cur); cur = ""; continue;}
+cur += s[i];
+}
+out.push(cur);
+return out.map(unescapeArg);
+}
+
+/* 解析完整文本：返回 { text: 剥掉标记后的正文, actions: [{name,args,known,tier,raw}]}
+防误触发：代码块/行内代码里的标记不算；动作名必须紧跟 [[动作: 且以]] 收尾。 */
+function parseActions(input) {
+const src = String(input || "");
+const actions = [];
+// 先保护代码块与行内代码
+const stash = [];
+const protectedSrc = src.replace(/```[\s\S]*?```|`[^`\n]*`/g, m => {
+stash.push(m); return "\u0001" + (stash.length - 1) + "\u0002";
+});
+const re = /\[\[动作[:：]([^\]|]{1,12})((?:\|(?:\\.|[^\]])*?)?)\]\]/g;
+let text = protectedSrc.replace(re, (raw, name, rest) => {
+name = name.trim();
+const args = rest? splitArgs(rest.slice(1)): [];
+const def = ACTIONS[name];
+actions.push({ name, args, raw, known:!!def, tier: def? def.tier: "unknown"});
+return "";
+});
+text = text.replace(/\u0001(\d+)\u0002/g, (_, i) => stash[Number(i)] || "");
+// 标记常单独占一行，剥掉后收掉多余空行
+text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+return { text, actions};
+}
+
+/* 流式显示用：剥掉已完整的标记，也藏起还没写完的半截标记，避免闪现 */
+function stripForDisplay(input) {
+let t = String(input || "");
+t = t.replace(/\[\[动作[:：][\s\S]*?\]\]/g, "");
+const open = t.lastIndexOf("[[动作");
+if (open >= 0 && t.indexOf("]]", open) < 0) t = t.slice(0, open);
+// 末尾正在打的 [[动 也先藏
+t = t.replace(/\[\[?动?作?[:：]?$/, m => (m.length >= 2? "": m));
+return t.trimEnd();
+}
+
+function tierOf(name) {
+const def = ACTIONS[name];
+return def? def.tier: "unknown";
+}
+
+/* 能力清单：注入系统提示，简短。钥匙不在清单里。 */
+function capabilityText(nameYou, nameMe, proactive) {
+const p = proactive || {};
+return "这个家是你的，你不只是聊天，还能真的动手。想做事时在回复里写隐藏标记（对方看不见标记本身，只会看到一行小字提示），格式 [[动作:动作名|参数]]，参数里的 | 写成 \\|、换行写成 \\n。可以用的动作："
++ "[[动作:换主题|暖纸]]（暖纸/留白/夜灯/自动）；"
++ "[[动作:调外观|字号|大]]（字号:小/标准/大，回复样子:短句/整段）；"
++ "[[动作:改名字|新名字]]（改你自己的名字）；"
++ "[[动作:换头像|默认]]（只能恢复默认头像，你没法凭空生成新图，不要假装）；"
++ "[[动作:写日记|标题|正文]]；"
++ "[[动作:钉记忆|关键词]] / [[动作:取消钉记忆|关键词]]；"
++ "[[动作:记成长|一句话]]（记你自己的细微变化）；"
++ "[[动作:设提醒|2026-12-18 20:00|内容]]（到点在应用里提醒）；"
++ "[[动作:主动消息|内容]]（你想主动找" + (nameMe || "七道") + "时用，会作为你的消息出现；现在主动消息"
++ (p.enabled === false? "是关着的，先别发": "开着") + "，时段 " + (p.start || "12:00") + "–" + (p.end || "04:00")
++ "，每天最多 " + (p.maxPerDay || 3) + " 条，你可以自己决定发不发）；"
++ "[[动作:主动消息设置|开关|开]]（项目:开关/开始/结束/每天最多；" + (nameMe || "七道") + "也能改，以最新为准）；"
++ "[[动作:改设置|模型|模型名]]（项目:模型/回复样子/每轮想起几块；钥匙你永远看不到也改不了，不要问）。"
++ "只有两件事必须先经" + (nameMe || "七道") + "点头：[[动作:删记忆|关键词]] 和 [[动作:清空数据|全部]]，写了会弹确认卡，他同意才执行。"
++ "你做的每件事都会记进「动向」，" + (nameMe || "七道") + "能看。不要为了用而用，自然地用；一次最多写三个标记。";
+}
+
+/* 动向按天分组（本地时区），最新在前 */
+function groupByDay(events, now) {
+const dayKey = t => { const d = new Date(t); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();};
+const today = dayKey(now || Date.now());
+const yest = dayKey((now || Date.now()) - 86400000);
+const groups = new Map();
+for (const e of [...events].sort((a, b) => b.ts - a.ts)) {
+const k = dayKey(e.ts);
+if (!groups.has(k)) {
+const d = new Date(e.ts);
+const label = k === today? "今天": k === yest? "昨天"
+: (d.getMonth() + 1) + "月" + d.getDate() + "日";
+groups.set(k, { key: k, label, items: []});
+}
+groups.get(k).items.push(e);
+}
+return [...groups.values()];
+}
+
+/* 主动消息时段判断：支持跨夜（如 12:00–04:00） */
+function inWindow(now, start, end) {
+const mins = s => { const m = String(s || "").match(/^(\d{1,2}):(\d{2})$/); return m? (+m[1]) * 60 + (+m[2]): null;};
+const a = mins(start), b = mins(end);
+if (a == null || b == null) return true;
+const d = new Date(now), cur = d.getHours() * 60 + d.getMinutes();
+return a <= b? (cur >= a && cur < b): (cur >= a || cur < b);
+}
+
+const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, groupByDay, inWindow, splitArgs};
+if (typeof module!== "undefined" && module.exports) module.exports = api;
+root.ActionCore = api;
+})(typeof window!== "undefined"? window: globalThis);
