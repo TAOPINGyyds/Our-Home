@@ -1100,3 +1100,16 @@ html[data-bubble="plain"] .msg.you .body{ background:transparent; }
 .diy-preview .msg{ margin-bottom:14px; }
 .diy-preview .avatar{ display:flex; align-items:center; justify-content:center; border-radius:50%;
   background:var(--surface-2); border:1px solid var(--line-soft); flex:none; }
+
+/* ---------- 多人群聊 ---------- */
+#page-group{ padding-bottom:120px; }
+#groupMsgList{ padding:8px 2px; }
+.group-member-bar{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:10px; font-size:13px; }
+.group-member-bar .avatar{ width:28px; height:28px; font-size:12px; display:flex; align-items:center; justify-content:center; border-radius:50%; background:var(--surface-2); border:1px solid var(--line-soft); overflow:hidden; }
+.group-member-bar .dim{ opacity:.45; }
+.group-member .gm-name{ flex:1; min-width:90px; }
+.group-msg .avatar{ display:flex; align-items:center; justify-content:center; border-radius:50%; background:var(--surface-2); border:1px solid var(--line-soft); overflow:hidden; flex:none; }
+#groupComposerWrap{ position:sticky; bottom:calc(64px + env(safe-area-inset-bottom)); z-index:5; }
+#composer2{ background:var(--bar-bg); backdrop-filter:blur(14px); border:1px solid var(--line-soft); border-radius:20px; padding:10px 12px; }
+#groupInput{ width:100%; border:none; background:transparent; resize:none; font:inherit; max-height:120px; }
+#groupInput:focus{ outline:none; box-shadow:none; }

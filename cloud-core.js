@@ -57,7 +57,7 @@ function mergeById(local, remote, idKey) {
 const COLLECTIONS = [
   ["messages","id"], ["memories","id"], ["diary","id"], ["chunks","chunkId"],
   ["dreamLogs","id"], ["activity","id"], ["reminders","id"],
-  ["ombreLedger","hash"], ["ombreMirror","hash"],
+  ["ombreLedger","hash"], ["ombreMirror","hash"], ["groupMessages","id"],
 ];
 /* 合并整份快照（本机 + 云端），persona/memState 取较新。 */
 function mergeSnapshot(local, remote) {

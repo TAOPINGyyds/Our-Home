@@ -42,6 +42,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h16"/></symbol>
+    <symbol id="i-group" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16.5 15.2c2.2.2 3.7 1.6 4.2 4"/></symbol>
     <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/></symbol>
     <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5.6-3.7l-3 3 1 2.6 2.6 1a4 4 0 0 1-5.2 4.4L7 22.3a2.1 2.1 0 0 1-3-3l8.5-8.5a4 4 0 0 1 2-4.3Z"/></symbol>
@@ -82,6 +83,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
   </button>
   <nav class="drawer-nav" aria-label="版块">
     <button data-page="chat"><svg class="ic"><use href="#i-chat"/></svg><span>聊天</span></button>
+    <button data-page="group"><svg class="ic"><use href="#i-group"/></svg><span>群聊</span></button>
     <button data-page="memory"><svg class="ic"><use href="#i-book"/></svg><span>记忆</span></button>
     <button data-page="diary"><svg class="ic"><use href="#i-pen"/></svg><span>日记</span></button>
     <button data-page="activity"><svg class="ic"><use href="#i-activity"/></svg><span>动向</span></button>
@@ -121,6 +123,46 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
           <button id="sendBtn" class="send-btn" title="发送" aria-label="发送">
             <svg class="ic"><use href="#i-send"/></svg>
           </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 群聊 -->
+  <section id="page-group" class="page">
+    <div class="page-head">
+      <h2 class="serif">群聊</h2>
+      <p class="hint">不限人数。@名字只让被点名者回复；未点名时按发言方式依次回复。</p>
+    </div>
+    <div class="card">
+      <h3 class="card-title">房间</h3>
+      <div class="row">
+        <select id="groupRoomSel" aria-label="选择房间"></select>
+        <button class="btn soft" id="groupRoomNew">新建房间</button>
+        <button class="btn soft" id="groupRoomDel">删除房间</button>
+      </div>
+      <label class="field"><span>发言方式</span>
+        <select id="groupMode">
+          <option value="all">全部成员依次回复</option>
+          <option value="mention">仅点名回复（未点名时全部回复）</option>
+        </select>
+      </label>
+      <div id="groupMemberBar" class="group-member-bar"></div>
+    </div>
+    <div id="groupMsgList" aria-live="polite"></div>
+    <div class="card">
+      <h3 class="card-title">成员管理</h3>
+      <p class="hint">成员的模型在「API 设置 · 模型方案」中管理，此处只选择方案。幽默认使用现有网关；Muse 为预留成员，选择方案并启用后即可发言。</p>
+      <div id="groupMemberList" class="list tight"></div>
+      <button class="btn soft" id="groupMemberAdd"><svg class="ic sm"><use href="#i-plus"/></svg>添加 AI 成员</button>
+    </div>
+    <div id="groupComposerWrap">
+      <div id="composer2">
+        <textarea id="groupInput" rows="1" placeholder="在群里说点什么…（@名字点名）"></textarea>
+        <div class="composer-bar">
+          <button class="btn soft hidden" id="groupPauseBtn">暂停发言</button>
+          <span class="composer-spacer"></span>
+          <button id="groupSendBtn" class="send-btn" title="发送" aria-label="发送"><svg class="ic"><use href="#i-send"/></svg></button>
         </div>
       </div>
     </div>
@@ -416,6 +458,9 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
   <button data-page="chat" class="active">
     <svg class="ic"><use href="#i-chat"/></svg><span>聊天</span>
   </button>
+  <button data-page="group">
+    <svg class="ic"><use href="#i-group"/></svg><span>群聊</span>
+  </button>
   <button data-page="memory">
     <svg class="ic"><use href="#i-book"/></svg><span>记忆</span>
   </button>
@@ -447,6 +492,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
 <script src="profile-core.js"></script>
 <script src="cloud-core.js"></script>
 <script src="keepalive-core.js"></script>
+<script src="group-core.js"></script>
 <script src="app.js"></script>
 <script src="native-bridge.js"></script>
 </body>
