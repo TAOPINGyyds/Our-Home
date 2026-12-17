@@ -851,3 +851,58 @@ strong,b{ font-weight:var(--fw-title); }
 #tabbar button{ font-weight:var(--fw-body); letter-spacing:.12em; text-indent:.12em; }
 #tabbar button.active{ font-weight:var(--fw-em); }
 .row .btn{ padding-left:12px; padding-right:12px; gap:6px; }
+
+/* ---------- 联动层：头像即入口、状态即入口、模型拉取 ---------- */
+.tap{ cursor:pointer; -webkit-tap-highlight-color:transparent;
+  transition:transform var(--dur-press) var(--ease), background-color var(--dur-state) var(--ease), color var(--dur-state) var(--ease); }
+.tap:active{ transform:scale(.96); }
+#topName{ text-align:left; padding:0; }
+#statusBtn{ padding:2px 0; max-width:100%; }
+#statusBtn .chev{ width:12px; height:12px; flex:none; color:var(--faint); }
+.msg .who-name.tap{ padding:0; }
+.avatar.tap{ padding:0; }
+@media (hover:hover){
+  #topAvatar:hover,#topName:hover{ color:var(--accent-deep); }
+  #statusBtn:hover{ color:var(--accent-deep); }
+  .hint-link:hover{ color:var(--accent-deep); }
+  .link-row:hover{ border-color:var(--accent); }
+  .chunk-jump:hover{ color:var(--accent-deep); }
+}
+.hint-link{ display:block; width:100%; text-align:left; padding:0; cursor:pointer; }
+.hint-link:active{ color:var(--accent-deep); }
+.empty-go{ margin-top:14px; }
+.chunk-jump{ display:inline-flex; align-items:center; gap:4px; padding:2px 0; color:inherit; text-align:left; }
+.chunk-jump .chev{ width:12px; height:12px; color:var(--faint); flex:none; }
+.chunk-jump:active{ color:var(--accent-deep); }
+@keyframes flash-ring{ 0%{ box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);} 100%{ box-shadow:0 0 0 0 transparent;} }
+.flash{ animation:flash-ring 1.6s var(--ease); border-color:var(--accent) !important; }
+@media (prefers-reduced-motion: reduce){ .flash{ animation:none; } .tap:active{ transform:none; } }
+
+/* 资料卡 */
+.profile-card{ display:flex; flex-direction:column; align-items:center; }
+.avatar.huge{ width:88px; height:88px; font-size:34px; margin-top:4px; }
+.avatar.huge img{ width:100%; height:100%; object-fit:cover; border-radius:50%; display:block; }
+.profile-change{ margin-top:12px; }
+.profile-name{ width:100%; }
+.link-rows{ width:100%; margin-top:18px; display:flex; flex-direction:column; gap:8px; }
+.link-row{ display:flex; align-items:center; gap:12px; width:100%; text-align:left;
+  padding:13px 16px; border:1px solid var(--line-soft); border-radius:var(--r-md);
+  background:var(--surface-2); min-height:52px;
+  transition:transform var(--dur-press) var(--ease), border-color var(--dur-state) var(--ease); }
+.link-row:active{ transform:scale(.98); border-color:var(--accent); }
+.link-main{ flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.link-title{ font-size:14.5px; font-weight:500; color:var(--ink-strong); }
+.link-sub{ font-size:12.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.link-row .chev{ width:16px; height:16px; color:var(--faint); flex:none; }
+
+/* 模型拉取 */
+.model-fetch{ margin-top:8px; }
+.model-fetch-row{ display:flex; gap:8px; min-width:0; }
+.model-fetch-btn{ flex:none; margin-top:0 !important; min-height:40px; padding:8px 16px; font-size:13.5px; }
+.model-fetch-sel{ flex:1; min-width:0; padding:8px 34px 8px 12px; font-size:13.5px; }
+.model-fetch-note{ margin-top:6px; }
+.model-fetch-note.bad{ color:var(--danger); }
+.who{ flex:1; }
+.who-text{ flex:1; }
+#topName{ display:block; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#statusText{ min-width:0; overflow:hidden; text-overflow:ellipsis; }

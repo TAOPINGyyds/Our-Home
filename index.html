@@ -37,16 +37,17 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M4.5 20h15"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 8l5-5 5 5M4.5 20h15"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5.6-3.7l-3 3 1 2.6 2.6 1a4 4 0 0 1-5.2 4.4L7 22.3a2.1 2.1 0 0 1-3-3l8.5-8.5a4 4 0 0 1 2-4.3Z"/></symbol>
   </defs>
 </svg>
 
 <header id="topbar">
   <div class="who">
-    <div class="avatar serif" id="topAvatar" aria-hidden="true">幽</div>
+    <button class="avatar serif tap" id="topAvatar" aria-label="幽的资料卡" title="幽的资料卡">幽</button>
     <div class="who-text">
-      <div class="name serif" id="topName">幽</div>
-      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">未连接</span></div>
+      <button class="name serif tap" id="topName" aria-label="幽的资料卡" title="幽的资料卡">幽</button>
+      <button class="status tap" id="statusBtn" aria-label="连接状态，点开去 API 设置" title="去 API 设置"><span class="dot" aria-hidden="true"></span><span id="statusText">未连接</span><svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button>
     </div>
   </div>
   <div class="top-actions">
@@ -94,7 +95,7 @@
           <div><strong id="statUncons">0</strong><span>未固化</span></div>
           <div><strong id="statFacts">0</strong><span>永久事实</span></div>
         </div>
-        <p class="hint" id="vectorHint"></p>
+        <button class="hint hint-link" id="vectorHint" title="去记忆设置"></button>
         <p class="hint" id="cursorHint"></p>
         <div class="row">
           <button class="btn primary" id="backfillBtn">补织历史</button>
@@ -125,7 +126,7 @@
       </div>
       <div class="card">
         <h3 class="card-title"><svg class="ic sm"><use href="#i-tool"/></svg>连 Ombre 查记忆（MCP）</h3>
-        <p class="hint" id="mcpHint">还没配置 MCP 服务器，去「设置」里添加。</p>
+        <button class="hint hint-link" id="mcpHint" title="去 API 设置添加 MCP 服务器">还没配置 MCP 服务器，点这里去添加。</button>
         <div class="row">
           <select id="mcpServerSel" aria-label="选择 MCP 服务器"></select>
           <button class="btn soft" id="mcpListTools">查看工具</button>

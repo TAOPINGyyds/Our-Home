@@ -124,7 +124,9 @@ async function setAvatar(who, file){
   c.getContext("2d").drawImage(img, (img.naturalWidth-side)/2, (img.naturalHeight-side)/2, side, side, 0, 0, 256, 256);
   URL.revokeObjectURL(url);
   if(who==="you") S.avatarYou = c.toDataURL("image/jpeg", .85); else S.avatarMe = c.toDataURL("image/jpeg", .85);
-  await saveSettings(); renderAvatars(); renderMessages(); toast("头像换好了，只存在这台设备上");
+  await saveSettings(); renderAvatars(); renderMessages();
+  const pa=$("#profileAvatar"); if(pa) pa.innerHTML = avatarHTML(who);
+  toast("头像换好了，只存在这台设备上");
 }
 /* 键盘弹起时让输入区跟着走 */
 function fitViewport(){
@@ -213,7 +215,7 @@ function recalledHTML(m){
   }
   const d = m.recallDiag || {};
   return `<details class="recalled"><summary>${esc(S.nameYou||"幽")}这轮想起了什么（${m.recalled.length} 块）</summary>
-    <ul>${m.recalled.map(r=>`<li>${esc(r.title)} <span class="conf">综合分 ${r.score}</span></li>`).join("")}</ul>
+    <ul>${m.recalled.map(r=>`<li><button class="chunk-jump" data-chunk-jump="${esc(r.id||"")}" title="去记忆页看这块碎片">${esc(r.title)} <span class="conf">综合分 ${r.score}</span><svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button></li>`).join("")}</ul>
     <p class="diag">召回方式：${esc(d.mode||"")} · 候选 ${d.candidates||0} 块${d.gate!=null?` · 相似度门槛 ${d.gate}${d.calibrated?"（自动校准）":""}`:""}
     ${(d.injected||[]).map(x=>`<br>注入：${esc(x.title)}（余弦 ${x.cos==null?"—":x.cos} / BM25 ${x.bm25}${x.cooled?" / 冷却降权":""}）`).join("")}
     ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}
@@ -250,9 +252,9 @@ function renderMessages(){
   seenMsgIds = new Set(messages.map(m=>m.id));
   box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=>`
     <div class="msg ${m.role==="me"?"me":"you"}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
-      <div class="avatar serif" aria-hidden="true">${avatarHTML(m.role==="me"?"me":"you")}</div>
+      <button class="avatar serif tap" data-who="${m.role==="me"?"me":"you"}" aria-label="${m.role==="me"?"你的样子设置":"幽的资料卡"}">${avatarHTML(m.role==="me"?"me":"you")}</button>
       <div class="msg-main">
-      <div class="meta"><span class="who-name">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</span><time>${fmtTime(m.ts)}</time></div>
+      <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time>${fmtTime(m.ts)}</time></div>
       ${bodyHTML(m)}
       ${recalledHTML(m)}
       <div class="actions">
@@ -269,6 +271,10 @@ function renderMessages(){
   box.scrollTop = box.scrollHeight;
   syncTopbar();
   box.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = () => msgAction(btn));
+  box.querySelectorAll("[data-who]").forEach(el => el.onclick = () => {
+    buzz(); if(el.dataset.who === "you") openProfileCard(); else goSettings("appearance");
+  });
+  box.querySelectorAll("[data-chunk-jump]").forEach(el => el.onclick = () => jumpToChunk(el.dataset.chunkJump));
   bindMsgMenus(box);
 }
 /* 点按气泡或长按消息，出操作菜单 */
@@ -1091,20 +1097,23 @@ const box = $("#palaceBody"); if(!box) return;
 $$("#palaceTabs button").forEach(b=>b.classList.toggle("active", b.dataset.tab===palaceTab));
 const q = ($("#memSearch")? $("#memSearch").value.trim().toLowerCase(): "");
 if(palaceTab === "fragments"){
-const list = chunks.filter(c=>!q || c.text.toLowerCase().includes(q)).slice(0,100);
+let list = chunks.filter(c=>!q || c.text.toLowerCase().includes(q));
+if(highlightChunkId){ const i=list.findIndex(c=>c.chunkId===highlightChunkId);
+  if(i>0) list=[list[i],...list.slice(0,i),...list.slice(i+1)]; }
+list = list.slice(0,100);
 box.innerHTML = list.length? list.map(chunkHTML).join("")
-: `<div class="empty">还没有碎片，聊几句就有了。</div>`;
+: `<div class="empty">还没有碎片，聊几句就有了。<br><button class="btn soft empty-go" data-go="chat">去聊天</button></div>`;
 bindChunks(box);
 }else if(palaceTab === "chronicle"){
 const list = memories.filter(m=>memKind(m)==="summary" && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有编年。</div>`;
+: `<div class="empty">还没有编年，做梦整理后会出现。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
 bindMemItems(box);
 }else if(palaceTab === "facts"){
 const list = memories.filter(m=>["fact","todo","insight"].includes(memKind(m))
 && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有，做梦后会慢慢添。</div>`;
+: `<div class="empty">还没有，做梦后会慢慢添。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
 bindMemItems(box);
 }else if(palaceTab === "imprint"){
 box.innerHTML = `
@@ -1119,7 +1128,7 @@ persona.updatedAt = Date.now(); await savePersona(); toast("存好了");
 });
 }else if(palaceTab === "growth"){
 const list = memories.filter(m=>memKind(m)==="growth" && (!q || (m.title+m.body).toLowerCase().includes(q)));
-box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有，做梦时幽会留下细微变化。</div>`)
+box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有，做梦时幽会留下细微变化。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`)
 + `<p class="hint">向量碎片是主记忆；摘要是辅助编年层，可在设置里关。成长轨迹主要随做梦更新。</p>`;
 bindMemItems(box);
 }else if(palaceTab === "ombre"){
@@ -1152,10 +1161,12 @@ box.innerHTML = (dreamLogs.length? dreamLogs.map(d=>`
 <div class="tags"><span class="tag-chip">读 ${d.read} 块</span><span class="tag-chip">卡片 ${d.cards}</span>
 <span class="tag-chip">领悟 ${d.insights}</span><span class="tag-chip">挂念 ${d.todos}</span>
 <span class="tag-chip">取代 ${d.superseded}</span></div></div>`).join("")
-: `<div class="empty">还没做过梦。</div>`)
+: `<div class="empty">还没做过梦。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`)
 + `<div class="row"><button class="btn primary" id="dreamNowBtn">现在做梦整理</button></div>`;
 const btn = $("#dreamNowBtn"); if(btn) btn.onclick = ()=>dreamConsolidate(true);
 }
+box.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{ buzz(); goPage(b.dataset.go); });
+box.querySelectorAll("[data-go-settings]").forEach(b=>b.onclick=()=>{ buzz(); goSettings(b.dataset.goSettings); });
 }
 function personaFieldHTML(key, label){
 return `<div class="card"><h3 class="card-title">${label}</h3>
@@ -1164,7 +1175,7 @@ return `<div class="card"><h3 class="card-title">${label}</h3>
 }
 function chunkHTML(c){
 const label = {online:"手机聊天",imported:"旧记忆",summary:"摘要"}[c.sourceType] || c.sourceType;
-return `<div class="item chunk" data-chunk="${esc(c.chunkId)}">
+return `<div class="item chunk${c.chunkId===highlightChunkId?" flash":""}" data-chunk="${esc(c.chunkId)}">
 <h4>${esc(chunkTitle(c))}</h4><p>${esc(c.text)}</p>
 <div class="tags">
 <span class="tag-chip">${label}</span>
@@ -1241,8 +1252,9 @@ function renderDiary(){
     <p>${esc(d.body)}</p>
     <div class="tags"><span class="tag-chip">${d.kind==="letter"?"信":"日记"}</span></div>
     <div class="when">${fmtTime(d.ts)}</div></div>`).join("")
-    : `<div class="empty">还没有日记，写下第一篇吧。</div>`;
+    : `<div class="empty">还没有日记，写下第一篇吧。<br><button class="btn soft empty-go" id="diaryEmptyNew">写一篇</button></div>`;
   $$("#diaryList .item").forEach(el => el.onclick = () => editDiary(diary.find(x=>x.id===el.dataset.id)));
+  const dn=$("#diaryEmptyNew"); if(dn) dn.onclick=()=>editDiary(null);
 }
 $("#diaryNew").onclick = () => editDiary(null);
 function editDiary(d){
@@ -1607,6 +1619,8 @@ function bindSettings(){
   $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
   $("#setSummaryAux").checked = S.summaryAux !== false;
   $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
+  $("#avatarYouPreview").onclick = ()=>$("#avatarYouInput").click();
+  $("#avatarMePreview").onclick = ()=>$("#avatarMeInput").click();
   $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
   $("#avatarMeInput").onchange = e=>setAvatar("me", e.target.files[0]);
   $("#avatarYouReset").onclick = async ()=>{ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); };
@@ -2091,10 +2105,178 @@ function setupServiceWorker() {
   }).catch(() => {});
 }
 
+
+/* ---------- 页面联动：头像即入口、状态即入口（学 Muse app 的手法） ---------- */
+let highlightChunkId = "";
+function goSettings(panel, focusSel){
+  goPage("settings");
+  const btn = document.querySelector(`.settings-nav button[data-panel="${panel}"]`);
+  if(btn && !btn.classList.contains("active")) btn.click();
+  const page = $("#page-settings");
+  requestAnimationFrame(()=>{
+    if(focusSel){
+      const el = $(focusSel);
+      if(el){ el.scrollIntoView({block:"center", behavior:"smooth"});
+        const card = el.closest(".card");
+        if(card){ card.classList.remove("flash"); void card.offsetWidth; card.classList.add("flash"); } }
+    } else if(page) page.scrollTop = 0;
+  });
+}
+function jumpToChunk(id){
+  if(!id){ goPage("memory"); return; }
+  highlightChunkId = id;
+  palaceTab = "fragments";
+  const search = $("#memSearch"); if(search) search.value = "";
+  goPage("memory"); renderPalace();
+  requestAnimationFrame(()=>{
+    const el = document.querySelector(`.chunk[data-chunk="${CSS.escape(id)}"]`);
+    if(el) el.scrollIntoView({block:"center", behavior:"smooth"});
+    else toast("这块碎片已经不在了");
+  });
+  setTimeout(()=>{ highlightChunkId = ""; }, 2600);
+}
+const THEME_LABEL = {auto:"自动 · 白天暖纸 / 晚上夜灯", a:"A · 暖纸信件", b:"B · 干净留白", c:"C · 安静夜灯"};
+function openProfileCard(){
+  const name = S.nameYou || "幽";
+  const connected = !!S.gatewayUrl;
+  showModal(`<div class="profile-card">
+    <button class="avatar huge serif tap" id="profileAvatar" aria-label="换${esc(name)}的头像" title="换头像">${avatarHTML("you")}</button>
+    <label class="btn soft profile-change">换头像<input id="profileAvatarInput" type="file" accept="image/*" hidden></label>
+    <label class="field profile-name"><span>他的名字</span>
+      <input id="profileName" value="${esc(name)}" placeholder="幽"></label>
+    <div class="link-rows">
+      <button class="link-row" data-profile-go="api">
+        <span class="link-main"><span class="link-title">连接与模型</span>
+        <span class="link-sub">${connected ? esc(S.model || "已连上网关") : "还没连上网关"}</span></span>
+        <svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button>
+      <button class="link-row" data-profile-go="appearance">
+        <span class="link-main"><span class="link-title">外观与风格</span>
+        <span class="link-sub">${esc(THEME_LABEL[S.theme] || THEME_LABEL.auto)}</span></span>
+        <svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button>
+      <button class="link-row" data-profile-go="memory">
+        <span class="link-main"><span class="link-title">记忆设置</span>
+        <span class="link-sub">${chunks.length} 块碎片 · 每轮想起 ${S.topK==null?6:S.topK} 块</span></span>
+        <svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button>
+    </div></div>`);
+  $("#profileAvatar").onclick = ()=>$("#profileAvatarInput").click();
+  $("#profileAvatarInput").onchange = e=>setAvatar("you", e.target.files[0]);
+  $("#profileName").onchange = async e=>{
+    S.nameYou = e.target.value.trim() || "幽";
+    const inp = $("#setNameYou"); if(inp) inp.value = S.nameYou;
+    await saveSettings(); renderAvatars(); renderMessages(); updateStatus();
+    toast("名字改好了");
+  };
+  $$("#modalBody [data-profile-go]").forEach(b=>b.onclick=()=>{
+    buzz(); closeModal(); goSettings(b.dataset.profileGo);
+  });
+}
+function bindLinkage(){
+  $("#topAvatar").onclick = ()=>{ buzz(); openProfileCard(); };
+  $("#topName").onclick = ()=>{ buzz(); openProfileCard(); };
+  $("#statusBtn").onclick = ()=>{ buzz(); goSettings("api", "#setGatewayUrl"); };
+  const vh = $("#vectorHint");
+  if(vh) vh.onclick = ()=>{ buzz(); goSettings("memory", "#setEmbedUrl"); };
+  const mh = $("#mcpHint");
+  if(mh) mh.onclick = ()=>{ buzz(); goSettings("api", "#mcpName"); };
+  const av = $("#avatarYouPreview"), am = $("#avatarMePreview");
+  if(av){ av.classList.add("tap"); av.title = "换幽的头像"; av.setAttribute("role","button"); av.setAttribute("aria-label","换幽的头像"); }
+  if(am){ am.classList.add("tap"); am.title = "换我的头像"; am.setAttribute("role","button"); am.setAttribute("aria-label","换我的头像"); }
+}
+
+/* ---------- 模型列表拉取：填好地址和钥匙，点一下选，不用手打模型名 ---------- */
+function normalizeBase(url){
+  return String(url||"").trim().replace(/\/+$/,"")
+    .replace(/\/v1\/models$/i,"").replace(/\/v1\/chat\/completions$/i,"")
+    .replace(/\/v1\/messages$/i,"").replace(/\/v1$/i,"");
+}
+async function fetchModelList(base, key, format){
+  const url = normalizeBase(base) + "/v1/models";
+  const headers = {"Accept":"application/json"};
+  if(format === "anthropic"){
+    if(key) headers["x-api-key"] = key;
+    headers["anthropic-version"] = "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+  } else if(key) headers["Authorization"] = "Bearer " + key;
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), 15000);
+  let resp;
+  try{ resp = await fetch(url, {headers, signal:ctl.signal}); }
+  catch(e){
+    if(e && e.name === "AbortError") throw new Error("等太久没回应，地址可能不对，或服务没开。手动填模型名也可以。");
+    throw new Error("连不上。常见原因：地址填错了、服务没开，或者对方不允许网页直接访问（跨域拦截）。手动填模型名也可以。");
+  } finally{ clearTimeout(timer); }
+  if(resp.status === 401 || resp.status === 403)
+    throw new Error("钥匙不对或没权限（" + resp.status + "）。检查钥匙再拉，手动填也可以。");
+  if(resp.status === 404)
+    throw new Error("这个地址没有模型列表（404）。检查地址对不对，手动填模型名也可以。");
+  if(resp.status === 429)
+    throw new Error("拉得太勤被限流了（429），等一会儿再试，手动填也可以。");
+  if(!resp.ok)
+    throw new Error("对方返回了 " + resp.status + "，没拉到列表。手动填模型名也可以。");
+  let j;
+  try{ j = await resp.json(); }
+  catch(_){ throw new Error("对方回的不是模型列表，地址可能填错了。手动填也可以。"); }
+  const arr = Array.isArray(j) ? j : (j.data || j.models || []);
+  const ids = [...new Set(arr.map(m=>typeof m === "string" ? m : (m && (m.id || m.name))).filter(Boolean))];
+  if(!ids.length) throw new Error("列表是空的，这个接口可能不提供模型列表。手动填模型名也可以。");
+  return ids;
+}
+function setupModelFetchers(){
+  // 每个模型框：去哪拉（地址框/钥匙框/已存钥匙/格式）
+  const confs = [
+    {model:"#setModel",     url:"#setGatewayUrl", key:"#setGatewayKey", saved:()=>S.gatewayKey, format:()=>($("#setFormat")||{}).value || S.format},
+    {model:"#setMemModel",  url:"#setGatewayUrl", key:"#setGatewayKey", saved:()=>S.gatewayKey, format:()=>($("#setFormat")||{}).value || S.format},
+    {model:"#setEmbedModel",url:"#setEmbedUrl",   key:"#setEmbedKey",   saved:()=>S.embedKey,   format:()=>"openai"},
+    {model:"#setTtsModel",  url:"#setTtsUrl",     key:"#setTtsKey",     saved:()=>S.ttsKey,     format:()=>"openai"},
+    {model:"#setVideoModel",url:"#setVideoUrl",   key:"#setVideoKey",   saved:()=>S.videoKey,   format:()=>"openai"}
+  ];
+  for(const conf of confs){
+    const input = $(conf.model); if(!input || input.dataset.fetchReady) continue;
+    input.dataset.fetchReady = "1";
+    const wrap = document.createElement("div");
+    wrap.className = "model-fetch";
+    wrap.innerHTML = `<div class="model-fetch-row">
+        <button type="button" class="btn soft model-fetch-btn">拉取模型列表</button>
+        <select class="model-fetch-sel hidden" aria-label="从拉到的模型里选一个"></select>
+      </div><p class="hint model-fetch-note hidden" role="status"></p>`;
+    const field = input.closest(".field") || input;
+    field.after(wrap);
+    const btn = wrap.querySelector(".model-fetch-btn");
+    const sel = wrap.querySelector(".model-fetch-sel");
+    const note = wrap.querySelector(".model-fetch-note");
+    const say = (msg, bad)=>{ note.textContent = msg; note.classList.remove("hidden");
+      note.classList.toggle("bad", !!bad); };
+    sel.onchange = ()=>{
+      if(!sel.value) return;
+      input.value = sel.value;
+      input.dispatchEvent(new Event("change", {bubbles:true}));
+      say("选好了：" + sel.value);
+      buzz();
+    };
+    btn.onclick = async ()=>{
+      const base = ($(conf.url)||{}).value || "";
+      const typedKey = ($(conf.key)||{}).value || "";
+      const key = typedKey.trim() || conf.saved() || "";
+      if(!base.trim()){ say("先填上面的接口地址，再点拉取。", true); return; }
+      btn.disabled = true; const old = btn.textContent; btn.textContent = "拉取中…";
+      note.classList.add("hidden");
+      try{
+        const ids = await fetchModelList(base, key, conf.format());
+        sel.innerHTML = `<option value="">选一个模型（共 ${ids.length} 个）</option>`
+          + ids.map(id=>`<option value="${esc(id)}" ${id===input.value?"selected":""}>${esc(id)}</option>`).join("");
+        sel.classList.remove("hidden");
+        say("拉到了 " + ids.length + " 个，点右边选一个；也可以继续手动填。");
+        buzz();
+      }catch(e){ say(e.message || "没拉到，手动填模型名也可以。", true); }
+      finally{ btn.disabled = false; btn.textContent = old; }
+    };
+  }
+}
+
 /* ---------- 启动 ---------- */
 (async ()=>{
   await openDB(); await loadSettings();
-  applyTheme(); bindSettings(); setupSettingsLayout(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
+  applyTheme(); bindSettings(); setupSettingsLayout(); setupModelFetchers(); bindLinkage(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
   await loadMemState(); await loadChunks();
   await loadMessages(); await loadMemories(); await loadDiary();
   renderPalace(); updateStorageStatus();
