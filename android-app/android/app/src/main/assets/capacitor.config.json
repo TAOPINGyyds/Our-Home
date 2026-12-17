@@ -1,0 +1,22 @@
+{
+	"appId": "com.qidao.ourhome",
+	"appName": "幽的家",
+	"webDir": "www",
+	"server": {
+		"url": "https://our-home.a19571252620.workers.dev",
+		"cleartext": false,
+		"allowNavigation": [
+			"our-home.a19571252620.workers.dev"
+		]
+	},
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#faf6ec"
+	},
+	"plugins": {
+		"LocalNotifications": {
+			"smallIcon": "ic_stat_icon",
+			"iconColor": "#b56545"
+		}
+	}
+}
