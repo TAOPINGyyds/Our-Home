@@ -148,7 +148,7 @@ function saveSettingsLocal(){ try{ localStorage.setItem("you-home-settings", JSO
 async function saveSettings(){
   if(!settingsLoaded) return; // 没加载完绝不写回，防止空默认覆盖真数据
   S._savedAt = Date.now();
-  settingsDirty = true; saveSettingsLocal();
+  settingsDirty = true; saveSettingsLocal(); updateSavedHint("保存中…");
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = setTimeout(()=>flushSettings(), 350);
 }
@@ -157,11 +157,12 @@ async function flushSettings(){
   if(!settingsDirty) return;
   saveSettingsLocal();
   if(!dbOk){ settingsDirty = false; return; }
-  try{ await kvSet("settings", S); settingsDirty = false; }catch(_){ /* 本地副本已存，下次再试 */ }
+  try{ await kvSet("settings", S); settingsDirty = false; updateSavedHint("已自动保存"); }catch(_){ updateSavedHint("已保存到本机"); }
 }
 /* 切后台/关页面前把没存完的设置落盘，回来不丢 */
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "hidden"){ flushSettings(); saveUiState(); flushStreamingPartial(); } });
 window.addEventListener("pagehide", ()=>{ flushSettings(); saveUiState(); });
+function updateSavedHint(t){ document.querySelectorAll(".saved-hint").forEach(el=>{ el.textContent=t; }); }
 const maskKey = k => k ? "已保存（…"+k.slice(-4)+"）" : "还没填";
 /* 副模型方案解析：选了方案用方案，未选按规则回退（见 profile-core.js） */
 const resolveUse = place => ProfileCore.resolveUse(S, place);
@@ -2658,7 +2659,7 @@ function setupSettingsLayout(){
   }
   // DIY 外观卡
   const diy=document.createElement("div"); diy.className="card";
-  diy.innerHTML=`<h3 class="card-title">外观参数</h3>
+  diy.innerHTML=`<h3 class="card-title">外观参数 <span class="saved-hint hint">已自动保存</span></h3><p class="hint">所有外观变更即时自动保存，无需手动保存，刷新后保留。</p>
     <div class="diy-preview" id="diyPreview" aria-label="外观预览">
       <div class="msg you"><span class="avatar serif">幽</span><div class="msg-main">
         <div class="body bubbles"><div class="bubble">预览：这是幽的气泡，拖动下方滑杆立即变化。</div></div></div></div>

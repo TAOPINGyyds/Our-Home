@@ -136,7 +136,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
     </div>
     <div class="card">
       <h3 class="card-title">房间</h3>
-      <div class="row">
+      <div class="row group-room-row">
         <select id="groupRoomSel" aria-label="选择房间"></select>
         <button class="btn soft" id="groupRoomNew">新建房间</button>
         <button class="btn soft" id="groupRoomDel">删除房间</button>
@@ -150,12 +150,6 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <div id="groupMemberBar" class="group-member-bar"></div>
     </div>
     <div id="groupMsgList" aria-live="polite"></div>
-    <div class="card">
-      <h3 class="card-title">成员管理</h3>
-      <p class="hint">成员的模型在「API 设置 · 模型方案」中管理，此处只选择方案。幽默认使用现有网关；Muse 为预留成员，选择方案并启用后即可发言。</p>
-      <div id="groupMemberList" class="list tight"></div>
-      <button class="btn soft" id="groupMemberAdd"><svg class="ic sm"><use href="#i-plus"/></svg>添加 AI 成员</button>
-    </div>
     <div id="groupComposerWrap">
       <div id="composer2">
         <textarea id="groupInput" rows="1" placeholder="在群里说点什么…（@名字点名）"></textarea>
@@ -166,6 +160,11 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
         </div>
       </div>
     </div>
+    <details class="card group-member-details"><summary class="card-title">成员管理</summary>
+      <p class="hint">成员的模型在「API 设置 · 模型方案」中管理，此处只选择方案。幽默认使用现有网关；Muse 为预留成员，选择方案并启用后即可发言。</p>
+      <div id="groupMemberList" class="list tight"></div>
+      <button class="btn soft" id="groupMemberAdd"><svg class="ic sm"><use href="#i-plus"/></svg>添加 AI 成员</button>
+        </details>
   </section>
 
   <!-- 记忆 -->
