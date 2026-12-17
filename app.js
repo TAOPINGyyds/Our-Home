@@ -52,6 +52,8 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   salienceThreshold:0.05, dreamTriggerChunks:60, growthEveryRounds:50, growthEverySummaries:5,
   diyFontSize:15, diyLineHeight:1.65, diyBubbleRadius:18, diyMsgGap:22, diyAvatarSize:32,
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
+  diyMsgPadding:16, diyAvatarGap:10, diyBubbleMax:84, myAlign:"right", timePos:"meta",
+  showMyName:false, showYouName:true, foldDefaultOpen:false, showThinking:true, diyDrawerAccent:"",
   replyStyle:"short", haptics:true,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
@@ -102,9 +104,16 @@ function applyAppearance(){
   st.setProperty("--diy-bubble-radius",(Number(S.diyBubbleRadius)||18)+"px");
   st.setProperty("--diy-msg-gap",(Number(S.diyMsgGap)||22)+"px");
   st.setProperty("--diy-avatar-size",(Number(S.diyAvatarSize)||32)+"px");
+  st.setProperty("--diy-msg-pad",(Number(S.diyMsgPadding)||16)+"px");
+  st.setProperty("--diy-avatar-gap",(Number(S.diyAvatarGap)||10)+"px");
+  st.setProperty("--diy-bubble-max",(Number(S.diyBubbleMax)||84)+"%");
   st.setProperty("--diy-font",S.diyFont==="serif"?"var(--serif)":S.diyFont==="round"?"'Yuanti SC','PingFang SC',sans-serif":"var(--sans)");
-  if(S.diyAccent){st.setProperty("--accent",S.diyAccent);st.setProperty("--accent-deep",S.diyAccent);}else{st.removeProperty("--accent");st.removeProperty("--accent-deep");}
+  if(S.diyAccent){st.setProperty("--accent",S.diyAccent);st.setProperty("--accent-deep",S.diyAccent);}else{st.removeProperty("--accent");st.setProperty("--accent-deep");}
+  if(S.diyDrawerAccent) st.setProperty("--drawer-accent",S.diyDrawerAccent); else st.removeProperty("--drawer-accent");
   r.dataset.bubble=S.diyBubble||"theme"; r.dataset.showAvatar=S.showAvatar===false?"0":"1"; r.dataset.showTime=S.showTime===false?"0":"1";
+  r.dataset.myAlign=S.myAlign==="left"?"left":"right";
+  r.dataset.timePos=["meta","below","off"].includes(S.timePos)?S.timePos:"meta";
+  r.dataset.showMyName=S.showMyName?"1":"0"; r.dataset.showYouName=S.showYouName===false?"0":"1";
   document.body.style.backgroundImage=S.diyBgImage?`url(${S.diyBgImage})`:"";
   document.body.style.backgroundSize=S.diyBgImage?"cover":""; document.body.style.backgroundPosition="center";
   if(S.diyBgColor&&!S.diyBgImage)document.body.style.backgroundColor=S.diyBgColor;else document.body.style.backgroundColor="";
@@ -249,19 +258,40 @@ function ombreDiagHTML(m){
   if(!m.ombreDiag || !m.ombreDiag.length) return "";
   return m.ombreDiag.map(e=>`<br>Ombre 写回：${esc(e.title)}（${esc(e.reason)}）`).join("");
 }
+/* 统一折叠行：工具结果 / 想起的记忆 / 动作提示 / 思维链同一种样子。
+   小字一句话摘要 + 小箭头，点开展开详情，再点收起。默认收起（设置可改）。 */
+function foldHTML(summary, detailHTML, cls){
+  if(!detailHTML) return `<p class="fold-row fold-static ${cls||""}"><span class="fold-sum">${esc(summary)}</span></p>`;
+  return `<details class="fold-row ${cls||""}"${S.foldDefaultOpen?" open":""}>
+    <summary><span class="fold-sum">${esc(summary)}</span><svg class="ic fold-chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+    <div class="fold-detail">${detailHTML}</div></details>`;
+}
+function thinkingHTML(m){
+  if(m.role!=="you" || S.showThinking===false || !m.thinking) return "";
+  return foldHTML((S.nameYou||"幽")+"想了想", `<p class="fold-text">${esc(m.thinking)}</p>`, "fold-thinking");
+}
+function systemLineHTML(m){
+  if(m.kind==="tool-result" || /^【工具结果】/.test(m.text||"")){
+    const detail = m.detail || String(m.text||"").replace(/^【工具结果】/,"")
+      .replace(/\n基于上面的结果[\s\S]*$/,"").trim();
+    return foldHTML(m.summary || "工具结果", `<p class="fold-text">${esc(detail)}</p>`, "fold-tool system-line");
+  }
+  return `<p class="action-note system-line">${esc(m.text)}</p>`;
+}
 function recalledHTML(m){
   const vNote = m.versionNote ? `<br>${esc(m.versionNote)}` : "";
   if(!m.recalled || !m.recalled.length){
-    if(m.recallDiag) return `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}<br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p></details>`;
-    return m.versionNote ? `<details class="recalled"><summary>这条重说过</summary><p class="diag">${esc(m.versionNote)}</p></details>` : "";
+    if(m.recallDiag) return foldHTML("这轮没想起旧记忆",
+      `<p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}<br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p>`, "recalled");
+    return m.versionNote ? foldHTML("这条重说过", `<p class="diag">${esc(m.versionNote)}</p>`, "recalled") : "";
   }
   const d = m.recallDiag || {};
-  return `<details class="recalled"><summary>${esc(S.nameYou||"幽")}这轮想起了什么（${m.recalled.length} 块）</summary>
-    <ul>${m.recalled.map(r=>`<li><button class="chunk-jump" data-chunk-jump="${esc(r.id||"")}" title="去记忆页看这块碎片">${esc(r.title)} <span class="conf">综合分 ${r.score}</span><svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button></li>`).join("")}</ul>
+  return foldHTML(`${S.nameYou||"幽"}这轮想起了什么（${m.recalled.length} 块）`,
+    `<ul>${m.recalled.map(r=>`<li><button class="chunk-jump" data-chunk-jump="${esc(r.id||"")}" title="去记忆页看这块碎片">${esc(r.title)} <span class="conf">综合分 ${r.score}</span><svg class="ic chev" aria-hidden="true"><use href="#i-chev"/></svg></button></li>`).join("")}</ul>
     <p class="diag">召回方式：${esc(d.mode||"")} · 候选 ${d.candidates||0} 块${d.gate!=null?` · 相似度门槛 ${d.gate}${d.calibrated?"（自动校准）":""}`:""}
     ${(d.injected||[]).map(x=>`<br>注入：${esc(x.title)}（余弦 ${x.cos==null?"—":x.cos} / BM25 ${x.bm25}${x.cooled?" / 冷却降权":""}）`).join("")}
     ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}
-    <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p></details>`;
+    <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p>`, "recalled");
 }
 function mediaHTML(m){
   if(!m.media) return "";
@@ -304,12 +334,14 @@ function renderMessages(){
   const box = $("#msgList");
   const fresh = seenMsgIds ? new Set(messages.filter(m=>!seenMsgIds.has(m.id)).map(m=>m.id)) : new Set();
   seenMsgIds = new Set(messages.map(m=>m.id));
-  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=> m.role==="system" ? `<p class="action-note system-line">${esc(m.text)}</p>` : `
+  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=> m.role==="system" ? systemLineHTML(m) : `
     <div class="msg ${m.role==="me"?"me":"you"}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
       <button class="avatar serif tap" data-who="${m.role==="me"?"me":"you"}" aria-label="${m.role==="me"?"你的样子设置":"幽的资料卡"}">${avatarHTML(m.role==="me"?"me":"you")}</button>
       <div class="msg-main">
-      <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time>${fmtTime(m.ts)}</time></div>
+      <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time></div>
+      ${thinkingHTML(m)}
       ${bodyHTML(m)}
+      <time class="time-below">${fmtTime(m.ts)}</time>
       ${tokenLineHTML(m)}
       ${actionNotesHTML(m)}
       ${recalledHTML(m)}
@@ -618,10 +650,13 @@ async function replyFromYou(opts){
   if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
   let failed = false;
   try{
-    const onText = t => { if(bodyEl()) bodyEl().textContent = ActionCore.stripForDisplay(stripPrivateForDisplay(t)); scrollChat(); };
+    const onText = t => { if(bodyEl()) bodyEl().textContent = ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text; scrollChat(); };
     const result = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
                               : await demoReply(onText, beforeIdx);
-    const full = typeof result === "string" ? result : result.text;
+    const fullRaw = typeof result === "string" ? result : result.text;
+    const thinkSplit = ChatCore.extractThinkTags(fullRaw || "");
+    const full = thinkSplit.text;
+    draft.thinking = [result && result.thinking, thinkSplit.thinking].filter(Boolean).join("\n\n") || undefined;
     draft.usage = (result && result.usage) || null;
     draft.elapsedMs = (result && result.elapsedMs) || null;
     draft.model = (result && result.model) || S.model || "";
@@ -630,7 +665,7 @@ async function replyFromYou(opts){
     const text = parsed.text || (parsed.actions.length ? "" : "（幽没有回复，检查一下网关设置）");
     draft._pendingActions = parsed.actions.slice(0,3);
     if(target){
-      ChatCore.addVersion(draft, {text, ts:Date.now(), usage:draft.usage,
+      ChatCore.addVersion(draft, {text, ts:Date.now(), thinking:draft.thinking, usage:draft.usage,
         elapsedMs:draft.elapsedMs, model:draft.model,
         recalled:recall.selected, recallDiag:recall.diag, ombreDiag:undefined});
     }else{
@@ -676,7 +711,8 @@ async function replyFromYou(opts){
   if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; try{ toolFeedback = await executeActions(acts, draft); }catch(_){} } else delete draft._pendingActions;
   sending = false; syncComposer();
   if(toolFeedback.length && toolDepth < 2 && !target){
-    const sys = {id:uid(), role:"system", ts:Date.now(),
+    const sys = {id:uid(), role:"system", kind:"tool-result", ts:Date.now(),
+      summary:"工具结果", detail:toolFeedback.join("\n"),
       text:"【工具结果】" + toolFeedback.join("\n") + "\n基于上面的结果自然地接着说；如果刚才参数写错了，改对再调用一次。不要复述这段系统文字。"};
     messages.push(sys); await dbPut("messages", sys); renderMessages();
     await replyFromYou({toolDepth: toolDepth + 1});
@@ -777,7 +813,7 @@ async function streamFromGateway(recalled, onText, beforeIdx){
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
   const reader = resp.body.getReader(), dec = new TextDecoder();
-  let buf="", out="", usage=null;
+  let buf="", out="", thinking="", usage=null;
   const startedAt = Date.now();
   while(true){
     const {done, value} = await reader.read(); if(done) break;
@@ -789,14 +825,13 @@ async function streamFromGateway(recalled, onText, beforeIdx){
       try{
         const j = JSON.parse(data);
         usage = ChatCore.mergeUsage(usage, ChatCore.parseUsage(j, isAnthropic));
-        const delta = isAnthropic
-          ? (j.delta && (j.delta.text || j.delta.thinking) || "")
-          : (j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content || "");
-        if(delta){ out += delta; onText(out); }
+        const delta = ChatCore.parseStreamDelta(j, isAnthropic);
+        if(delta.thinking) thinking += delta.thinking;
+        if(delta.text){ out += delta.text; onText(out); }
       }catch(_){/* 忽略心跳行 */}
     }
   }
-  return {text:out, usage, elapsedMs:Date.now()-startedAt, model:S.model||""};
+  return {text:out, thinking:thinking||undefined, usage, elapsedMs:Date.now()-startedAt, model:S.model||""};
 }
 
 /* ---------- 语音：朗读 TTS + 输入识别 ---------- */
@@ -2240,6 +2275,13 @@ function setupSettingsLayout(){
     ${rangeField("diyBubbleRadius","气泡圆角",6,28,1,"px")}
     ${rangeField("diyMsgGap","消息间距",10,36,1,"px")}
     ${rangeField("diyAvatarSize","头像大小",24,48,1,"px")}
+    ${rangeField("diyMsgPadding","消息左右边距",8,28,1,"px")}
+    ${rangeField("diyAvatarGap","头像与气泡间距",4,20,1,"px")}
+    ${rangeField("diyBubbleMax","气泡最大宽度",60,100,1,"%")}
+    <label class="field"><span>我的消息对齐</span><select id="myAlign">
+      <option value="right">靠右（头像贴右边缘）</option><option value="left">靠左（和幽同一边）</option></select></label>
+    <label class="field"><span>时间位置</span><select id="timePos">
+      <option value="meta">名字旁</option><option value="below">气泡下面</option><option value="off">不显示</option></select></label>
     <label class="field"><span>字体</span><select id="diyFont">
       <option value="system">系统字体</option><option value="serif">衬线</option><option value="round">圆体</option></select></label>
     <label class="field"><span>气泡样式</span><select id="diyBubble">
@@ -2249,12 +2291,18 @@ function setupSettingsLayout(){
       <option value="short">日常短句 · 拆成小气泡</option>
       <option value="whole">整段 · 做事方便</option></select>
       <p class="hint">聊天页右上角也能随时切换。代码、列表、表格不会被拆。</p></label>
-    <label class="field"><span>强调色</span><div class="swatches" id="accentSwatches"></div></label>
+    <label class="field"><span>重点色（全局）</span><div class="swatches" id="accentSwatches"></div></label>
+    <label class="field"><span>侧边栏重点色</span><div class="swatches" id="drawerSwatches"></div>
+      <p class="hint">第一个是跟随全局重点色；选别的只改侧边栏选中项的高亮。</p></label>
     <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
+    <label class="check-field"><input type="checkbox" id="showYouName"><span>显示幽的名字</span></label>
+    <label class="check-field"><input type="checkbox" id="showMyName"><span>显示我的名字</span></label>
     <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>
+    <label class="check-field"><input type="checkbox" id="showThinking"><span>显示思维链（折叠行，点开看）</span></label>
+    <label class="check-field"><input type="checkbox" id="foldDefaultOpen"><span>折叠行默认展开（工具结果/记忆/思维链）</span></label>
     <label class="check-field"><input type="checkbox" id="showTokens"><span>消息底部显示 token</span></label>
     <label class="check-field"><input type="checkbox" id="setHaptics"><span>轻触感（切换和发送时轻轻震一下）</span></label>`;
   panelEls.appearance.appendChild(diy);
@@ -2370,7 +2418,7 @@ function bindOmbreSettings(){
   renderOmbreStatus();
 }
 function bindDiy(){
-  for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize"]){
+  for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize","diyMsgPadding","diyAvatarGap","diyBubbleMax"]){
     const el=$("#diy-"+key), out=$("#diy-"+key+"-out"); if(!el)continue;
     el.value=S[key]; out.textContent=S[key];
     el.oninput=async()=>{ S[key]=Number(el.value); out.textContent=el.value; applyAppearance(); await saveSettings(); };
@@ -2385,6 +2433,11 @@ function bindDiy(){
   const sw=$("#accentSwatches");
   sw.innerHTML=colors.map(c=>`<button class="swatch ${S.diyAccent===c?"active":""}" data-color="${c}" title="${c||"跟随风格"}" style="background:${c||"linear-gradient(135deg,#faf6ec 50%,#221a15 50%)"}"></button>`).join("");
   sw.querySelectorAll(".swatch").forEach(b=>b.onclick=async()=>{S.diyAccent=b.dataset.color;applyAppearance();await saveSettings();bindDiy();});
+  const dsw=$("#drawerSwatches");
+  if(dsw){
+    dsw.innerHTML=colors.map(c=>`<button class="swatch ${S.diyDrawerAccent===c?"active":""}" data-color="${c}" title="${c||"跟随全局"}" style="background:${c||"linear-gradient(135deg,#faf6ec 50%,#221a15 50%)"}"></button>`).join("");
+    dsw.querySelectorAll(".swatch").forEach(b=>b.onclick=async()=>{S.diyDrawerAccent=b.dataset.color;applyAppearance();await saveSettings();bindDiy();});
+  }
   const pick=$("#diyBgColorPick"); pick.value=S.diyBgColor||"#faf6ec";
   pick.onchange=async()=>{S.diyBgColor=pick.value;S.diyBgImage="";applyAppearance();await saveSettings();};
   $("#diyBgImageInput").onchange=e=>{
@@ -2398,6 +2451,17 @@ function bindDiy(){
   sa.checked=S.showAvatar!==false; st.checked=S.showTime!==false;
   sa.onchange=async()=>{S.showAvatar=sa.checked;applyAppearance();await saveSettings();};
   st.onchange=async()=>{S.showTime=st.checked;applyAppearance();await saveSettings();};
+  for(const id of ["myAlign","timePos"]){
+    const el=$("#"+id); if(!el) continue;
+    el.value=S[id]||(id==="myAlign"?"right":"meta");
+    el.onchange=async()=>{ S[id]=el.value; applyAppearance(); await saveSettings(); renderMessages(); };
+  }
+  for(const id of ["showMyName","showYouName","showThinking","foldDefaultOpen"]){
+    const el=$("#"+id); if(!el) continue;
+    el.checked = id==="showMyName" ? !!S[id] : S[id]!==false && (id!=="foldDefaultOpen" || !!S[id]);
+    if(id==="foldDefaultOpen") el.checked=!!S[id];
+    el.onchange=async()=>{ S[id]=el.checked; applyAppearance(); await saveSettings(); renderMessages(); };
+  }
   const stk=$("#showTokens");
   if(stk){ stk.checked=!!S.showTokens;
     stk.onchange=async()=>{S.showTokens=stk.checked;await saveSettings();renderMessages();}; }
@@ -2689,11 +2753,15 @@ return e;
 }
 function actionNotesHTML(m){
 if(!m.actionNotes || !m.actionNotes.length) return "";
-return m.actionNotes.map(n=>`<p class="action-note">${esc(n)}</p>`).join("");
+return m.actionNotes.map(n=>{
+  const line = typeof n === "string" ? n : (n.line || "");
+  const detail = typeof n === "string" ? "" : (n.detail || "");
+  return foldHTML(line, detail ? `<p class="fold-text">${esc(detail)}</p>` : "", "fold-action");
+}).join("");
 }
-async function noteOnMessage(msg, note){
+async function noteOnMessage(msg, note, detail){
 if(!msg) return;
-msg.actionNotes = [...(msg.actionNotes||[]), note];
+msg.actionNotes = [...(msg.actionNotes||[]), detail ? {line:note, detail} : note];
 if(msg.versions && msg.versions[msg.verIdx]) msg.versions[msg.verIdx].actionNotes = msg.actionNotes;
 try{ await dbPut("messages", msg); }catch(_){}
 renderMessages();
@@ -2708,7 +2776,7 @@ const feedback = []; // MCP 结果/错误回流给幽续一轮
 for(const act of actions){
 if(!act.known){
 await logActivity("action", "幽想做一件没开放的事", "动作「"+act.name+"」不在能力清单里，已忽略。");
-await noteOnMessage(msg, (S.nameYou||"幽")+"想做的「"+act.name+"」还没开放，没执行。");
+await noteOnMessage(msg, (S.nameYou||"幽")+"想做的「"+act.name+"」还没开放，没执行。", "动作「"+act.name+"」不在能力清单里，已忽略。");
 continue;
 }
 if(act.tier === "confirm"){ await confirmAction(act, msg); continue; }
@@ -2717,10 +2785,10 @@ const note = act.name==="MCP调用" ? await runMcpAction(act) : await runFreeAct
 if(note && note.feedback) feedback.push(note.feedback);
 if(note){ await logActivity(act.name==="主动消息"?"proactive":"action", note.title, note.detail||"",
   note.detailFull?{detailFull:note.detailFull}:undefined);
-await noteOnMessage(msg, note.line); }
+await noteOnMessage(msg, note.line, note.detailFull || note.detail || ""); }
 }catch(e){
 await logActivity("action", "幽的动作没做成", act.name+"："+(e.message||e));
-await noteOnMessage(msg, (S.nameYou||"幽")+"想"+act.name+"，没做成。");
+await noteOnMessage(msg, (S.nameYou||"幽")+"想"+act.name+"，没做成。", String(e.message||e));
 if(act.name==="MCP调用") feedback.push("调用没成："+(e.message||e)+"。检查服务器名、工具名和参数，改对再试一次。");
 }
 }
@@ -2773,7 +2841,11 @@ if(a[0]==="回复样子"){
 await setReplyStyle(a[1]==="整段"?"whole":"short");
 return {title:you+"改了回复样子", detail:a[1], line:you+"把回复样子改成了"+a[1]+"。"};
 }
-throw new Error("这个外观项还不能调");
+const parsed = ChatCore.parseAppearanceAction(a[0], a[1]);
+if(!parsed) throw new Error("这个外观项还不能调（可调：边距/头像间距/头像大小/气泡宽度/消息间距/气泡圆角/我的对齐/时间位置/折叠默认/思维链/显示头像/侧边栏重点色）");
+S[parsed.key] = parsed.value;
+await saveSettings(); applyAppearance(); renderMessages(); try{ bindDiy(); }catch(_){}
+return {title:you+"调了外观", detail:parsed.label, line:you+"把"+parsed.label.replace(" → ","调成了")+"。"};
 }
 case "改名字": {
 const n = String(a[0]||"").trim().slice(0,12); if(!n) throw new Error("名字是空的");
@@ -2873,14 +2945,14 @@ $("#actApprove").onclick = async ()=>{
 closeModal();
 try{ await run();
 await logActivity("action", you+"的请求你同意了", desc, {approved:true});
-await noteOnMessage(msg, "你同意了，"+you+"已经"+act.name+"。");
+await noteOnMessage(msg, "你同意了，"+you+"已经"+act.name+"。", desc);
 }catch(e){ await logActivity("action", you+"的动作没做成", act.name+"："+(e.message||e), {approved:true}); }
 resolve();
 };
 $("#actReject").onclick = async ()=>{
 closeModal();
 await logActivity("action", you+"的请求你没同意", desc, {approved:false});
-await noteOnMessage(msg, "你没同意，"+you+"没有"+act.name+"。");
+await noteOnMessage(msg, "你没同意，"+you+"没有"+act.name+"。", desc);
 resolve();
 };
 });

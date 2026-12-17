@@ -1000,3 +1000,60 @@ body.keyboard-open #composerWrap{ padding-bottom:calc(8px + env(safe-area-inset-
 
 button.activity-item{ width:100%; text-align:left; cursor:pointer; }
 .activity-full{ background:var(--surface-2); border-radius:var(--r-md); padding:12px 14px; }
+
+/* ---------- 折叠行统一 + 头像贴边 + 外观可调（Operit 式手感项） ---------- */
+:root{ --diy-msg-pad:16px; --diy-avatar-gap:10px; --diy-bubble-max:84%; }
+#msgList{ padding-left:var(--diy-msg-pad); padding-right:var(--diy-msg-pad); }
+/* 头像贴边：消息行占满整宽，自己的头像与幽的头像距边缘对称。
+   旧 .msg.me max-width:84% 是头像离右边缘八百里的真凶，这里钉死。 */
+.msg{ width:100%; max-width:100%; gap:var(--diy-avatar-gap); }
+.msg.me{ max-width:100%; margin-left:0; }
+.msg .avatar{ flex:none; }
+.msg.me .body{ max-width:var(--diy-bubble-max); }
+.msg.you .bubble{ max-width:var(--diy-bubble-max); }
+.msg.me img,.msg.me video{ max-width:min(var(--diy-bubble-max),340px); }
+/* 我的消息靠左模式 */
+html[data-my-align="left"] .msg.me{ flex-direction:row; }
+html[data-my-align="left"] .msg.me .msg-main{ align-items:flex-start; }
+html[data-my-align="left"] .msg.me .meta{ justify-content:flex-start; }
+html[data-my-align="left"] .msg.me .actions{ justify-content:flex-start; }
+html[data-my-align="left"] .msg.me img,html[data-my-align="left"] .msg.me video{ margin-left:0; }
+/* 名字显示开关（我的名字默认不显示，可开） */
+.msg.me .meta .who-name{ display:none; }
+html[data-show-my-name="1"] .msg.me .meta .who-name{ display:inline; }
+html[data-show-you-name="0"] .msg.you .meta .who-name{ display:none; }
+/* 时间位置：名字旁 / 气泡下 / 不显示 */
+.msg .time-below{ display:none; font-size:10px; color:var(--faint); opacity:.75;
+  margin-top:4px; font-variant-numeric:tabular-nums; }
+html[data-time-pos="below"] .msg .time-meta{ display:none; }
+html[data-time-pos="below"] .msg .time-below{ display:block; }
+html[data-time-pos="off"] .msg .time-meta,html[data-time-pos="off"] .msg .time-below,
+html[data-show-time="0"] .msg .time-meta,html[data-show-time="0"] .msg .time-below{ display:none; }
+
+/* 统一折叠行：工具结果 / 想起的记忆 / 动作提示 / 思维链 */
+.fold-row{ margin-top:6px; font-size:12.5px; color:var(--muted); line-height:1.65; max-width:100%; }
+.fold-row summary{ display:flex; align-items:center; gap:5px; cursor:pointer;
+  list-style:none; padding:3px 0; color:var(--muted); min-height:24px;
+  -webkit-tap-highlight-color:transparent; }
+.fold-row summary::-webkit-details-marker{ display:none; }
+.fold-row summary::after{ content:none; }
+.fold-row .fold-sum{ min-width:0; overflow-wrap:anywhere; }
+.fold-row .fold-chev{ width:12px; height:12px; flex:none; color:var(--faint);
+  transition:transform var(--dur-state,200ms) var(--ease); }
+.fold-row[open] .fold-chev{ transform:rotate(90deg); }
+.fold-row summary:active{ color:var(--accent-deep); }
+.fold-detail{ margin:4px 0 4px 2px; padding:2px 0 2px 12px;
+  border-left:2px solid var(--line-soft); }
+.fold-text{ white-space:pre-wrap; overflow-wrap:anywhere; font-size:12.5px;
+  line-height:1.75; color:var(--muted); }
+.fold-static{ display:flex; align-items:center; padding:3px 0; }
+.fold-tool.system-line{ margin:0 0 var(--diy-msg-gap) calc(var(--diy-avatar-size) + var(--diy-avatar-gap)); }
+html[data-show-avatar="0"] .fold-tool.system-line{ margin-left:0; }
+.recalled{ margin-top:6px; }
+.recalled summary{ color:var(--muted); letter-spacing:0; padding:3px 0; }
+.recalled .diag{ margin-top:2px; }
+@media (prefers-reduced-motion:reduce){ .fold-row .fold-chev{ transition:none; } }
+/* 侧边栏重点色：可单独设，不设就跟随全局重点色 */
+.drawer-nav button.active{ background:color-mix(in srgb, var(--drawer-accent,var(--accent)) 12%, transparent);
+  color:var(--drawer-accent,var(--accent-deep)); }
+.drawer-nav button.active .ic{ color:var(--drawer-accent,var(--accent-deep)); }

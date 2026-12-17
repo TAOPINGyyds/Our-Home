@@ -128,7 +128,8 @@ function splitBubbles(text) {
 function ensureVersions(m) {
   if (!m) return m;
   if (!Array.isArray(m.versions) || !m.versions.length) {
-    m.versions = [{text: m.text || "", ts: m.ts || Date.now(),
+    m.versions = [{text: m.text || "", ts: m.ts || Date.now(), thinking: m.thinking,
+      actionNotes: m.actionNotes,
       recalled: m.recalled, recallDiag: m.recallDiag, ombreDiag: m.ombreDiag}];
     m.verIdx = 0;
   }
@@ -140,6 +141,8 @@ function applyVersion(m) {
   ensureVersions(m);
   const v = m.versions[m.verIdx];
   m.text = v.text;
+  m.thinking = v.thinking;
+  m.actionNotes = v.actionNotes;
   m.recalled = v.recalled;
   m.recallDiag = v.recallDiag;
   m.ombreDiag = v.ombreDiag;
@@ -234,7 +237,83 @@ function appendDiary(existing, date, title, body, ts) {
     body: seg, note: "", ts, updatedAt: ts, byYou: true };
 }
 
-const api = {splitBubbles, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+
+/* ---------- 思维链解析（三路，拿不到就不显示，绝不编） ----------
+   1. OpenAI 兼容流式 delta.reasoning_content / reasoning / thinking
+   2. Anthropic 流式 thinking_delta（delta.thinking）与 text_delta（delta.text）
+   3. 正文里的 <think>…</think> 标签兜底 */
+function parseStreamDelta(j, isAnthropic) {
+  if (!j || typeof j !== "object") return { text: "", thinking: "" };
+  if (isAnthropic) {
+    const d = j.delta || {};
+    if (d.type === "thinking_delta") return { text: "", thinking: d.thinking || "" };
+    if (d.type === "text_delta") return { text: d.text || "", thinking: "" };
+    if (d.type === "signature_delta") return { text: "", thinking: "" };
+    // 老网关不带 type 时兜底：thinking 字段算思维链，text 算正文
+    return { text: d.text || "", thinking: d.thinking || "" };
+  }
+  const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
+  return {
+    text: typeof d.content === "string" ? d.content : "",
+    thinking: d.reasoning_content || d.reasoning || d.thinking || "",
+  };
+}
+/* 把 <think> 标签从正文里摘出来。未闭合的（流式中途）也摘掉尾巴，
+   免得思维链半截露在正文里。返回 {text, thinking}。 */
+function extractThinkTags(raw) {
+  let text = String(raw || "");
+  const parts = [];
+  text = text.replace(/<think(?:ing)?>([\s\S]*?)<\/think(?:ing)?>/gi, (_, inner) => {
+    if (inner.trim()) parts.push(inner.trim());
+    return "";
+  });
+  const open = text.search(/<think(?:ing)?>/i);
+  if (open >= 0) {
+    const inner = text.slice(open).replace(/<think(?:ing)?>/i, "");
+    if (inner.trim()) parts.push(inner.trim());
+    text = text.slice(0, open);
+  }
+  return { text: text.replace(/\n{3,}/g, "\n\n").trim(), thinking: parts.join("\n\n") };
+}
+
+/* ---------- 外观动作解析（幽的随手档，学 Operit 的可调项只学设计） ----------
+   输入中文项目+档位，输出 {key, value, label} 或 null。数值档夹在合理范围。 */
+function parseAppearanceAction(item, value) {
+  const k = String(item || "").trim(), v = String(value || "").trim();
+  const num = (min, max) => {
+    if (!/[0-9]/.test(v)) return null;
+    const n = Number(v.replace(/[^0-9.]/g, ""));
+    return isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+  };
+  const pick = map => (v in map ? map[v] : null);
+  const defs = {
+    "字号": () => { const m = pick({ "小": 14, "标准": 15, "大": 16.5 }); return m && { key: "diyFontSize", value: m }; },
+    "边距": () => { const m = pick({ "窄": 10, "标准": 16, "宽": 24 }) ?? num(8, 28); return m != null && { key: "diyMsgPadding", value: m }; },
+    "消息边距": () => defs["边距"](),
+    "头像间距": () => { const m = pick({ "紧": 6, "标准": 10, "松": 16 }) ?? num(4, 20); return m != null && { key: "diyAvatarGap", value: m }; },
+    "头像大小": () => { const m = pick({ "小": 28, "标准": 32, "大": 40 }) ?? num(24, 48); return m != null && { key: "diyAvatarSize", value: m }; },
+    "气泡宽度": () => { const m = pick({ "窄": 72, "标准": 84, "宽": 94 }) ?? num(60, 100); return m != null && { key: "diyBubbleMax", value: m }; },
+    "消息间距": () => { const m = pick({ "紧": 14, "标准": 22, "松": 30 }) ?? num(10, 36); return m != null && { key: "diyMsgGap", value: m }; },
+    "气泡圆角": () => { const m = pick({ "方": 8, "标准": 18, "圆": 26 }) ?? num(6, 28); return m != null && { key: "diyBubbleRadius", value: m }; },
+    "我的对齐": () => { const m = pick({ "右": "right", "靠右": "right", "左": "left", "靠左": "left" }); return m && { key: "myAlign", value: m }; },
+    "时间位置": () => { const m = pick({ "名字旁": "meta", "气泡下": "below", "下面": "below", "不显示": "off", "关": "off" }); return m && { key: "timePos", value: m }; },
+    "折叠默认": () => { const m = pick({ "展开": true, "收起": false }); return m != null && { key: "foldDefaultOpen", value: m }; },
+    "思维链": () => { const m = pick({ "显示": true, "开": true, "隐藏": false, "关": false }); return m != null && { key: "showThinking", value: m }; },
+    "显示头像": () => { const m = pick({ "显示": true, "开": true, "隐藏": false, "关": false }); return m != null && { key: "showAvatar", value: m }; },
+    "侧边栏重点色": () => {
+      const m = pick({ "跟随": "", "跟随全局": "", "陶土": "#bf6b45", "棕": "#8a6d4b",
+        "墨绿": "#5f7263", "雾蓝": "#6b7f9e", "梅子": "#9e6b7f", "墨黑": "#333333", "金": "#d9a05b" });
+      if (m != null) return { key: "diyDrawerAccent", value: m };
+      return /^#[0-9a-fA-F]{6}$/.test(v) ? { key: "diyDrawerAccent", value: v } : null;
+    },
+  };
+  const fn = defs[k];
+  if (!fn) return null;
+  const r = fn();
+  return r ? { ...r, label: k + " → " + v } : null;
+}
+
+const api = {splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
