@@ -559,9 +559,12 @@ function openMsgEditorInner(m, mode){
       const old = m.text;
       m.text = text; m.editedAt = Date.now();
       await dbPut("messages", m);
-      const voided = await supersedeChunksForMessages([m.id], "edited-save:" + m.id);
+      const hadChunks = chunks.some(c=>(c.msgIds||[]).includes(m.id));
+      const {voided, rewoven} = hadChunks
+        ? await reweaveRound(m, "edited-save:" + m.id)
+: {voided:0, rewoven:0};
       renderMessages(); renderPalace();
-      logActivity("action","你改了自己的一条消息","仅修改保存，没重发"+(voided?"；含旧话的记忆碎片作废 "+voided+" 块":"")).catch(()=>{});
+      logActivity("action","你改了自己的一条消息","仅修改保存，没重发"+(voided?"；含旧话的整轮碎片作废 "+voided+" 块，当前版整轮重新织入 "+rewoven+" 块":"")).catch(()=>{});
       toast("已保存，未重发");
       return;
     }
@@ -797,8 +800,39 @@ async function replyFromYou(opts){
   if(S.summaryAux !== false && S.memAuto && pendingMessages().length >= (Number(S.memEvery)||20))
     organizeMemory(false).catch(()=>{});
 }
-/* 重说/切换版本后对齐记忆：含这条消息的旧碎片作废，
-   若这条已被织进记忆，就用当前版重新织一块；还没织的之后自然只记当前版。 */
+/* 找出消息所在的一轮：向前后扩展到同轮的连发与回复 */
+function roundOfMessage(m){
+const idx = messages.indexOf(m);
+if(idx < 0) return [m];
+let start = idx, end = idx;
+while(start > 0 && messages[start-1].role === "me" && messages[start].role === "you") start--;
+while(start > 0 && messages[start-1].role === "me" && messages[start].role === "me") start--;
+while(end < messages.length-1 && messages[end+1].role === "you" &&
+messages.slice(start, end+1).some(x=>x.role==="me")) end++;
+while(end < messages.length-1 && messages[end+1].role === "you" && m.role === "you") end++;
+return messages.slice(start, end+1).filter(x=>x.role!=="system" && x.text);
+}
+/* 整轮重织：含本轮任一消息的旧碎片作废，用当前版整轮重新织入 */
+async function reweaveRound(m, reason){
+const round = roundOfMessage(m);
+const voided = await supersedeChunksForMessages(round.map(x=>x.id), reason);
+let rewoven = 0;
+const made = MC.chunkMessages(round,
+{nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online",
+idSalt:"v" + Date.now().toString(36)});
+for(const c of made){
+if(c.salience <= (Number(S.salienceThreshold) ?? 0.05)) continue;
+const chunk = {...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
+supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
+createdAt:Date.now(), textHash:c.chunkId};
+chunks.unshift(chunk); await dbPut("chunks", chunk); rewoven++;
+if(embedConfigured()){ try{ await embedChunks([chunk]); }catch(_){} }
+}
+await capacityCleanup();
+return {voided, rewoven};
+}
+/* 重说/切换版本后对齐记忆：含本轮的旧碎片作废，当前版整轮重新织入；
+   还没织的之后自然只记当前版。 */
 async function handleVersionMemory(m){
   const idx = messages.indexOf(m);
   const cursorIdx = memState.ingestCursorMsgId
@@ -809,25 +843,10 @@ async function handleVersionMemory(m){
     m.versionNote = "这条还没织进记忆，之后只记当前这一版，未选中的版本不记。";
     await dbPut("messages", m); renderMessages(); return;
   }
-  const voided = await supersedeChunksForMessages([m.id], "reroll:" + m.id + ":" + (m.verIdx||0));
-  let rewoven = 0;
-  if(!MC.isFillerMessage(m)){
-    const prevUser = [...messages.slice(0, idx)].reverse().find(x => x.role === "me" && x.text);
-    const context = prevUser ? [prevUser, m] : [m];
-    const made = MC.chunkMessages(context,
-      {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online",
-       idSalt:"v" + (m.verIdx||0) + "-" + Date.now().toString(36)});
-    for(const c of made){
-      if(c.salience <= (Number(S.salienceThreshold) ?? 0.05)) continue;
-      const chunk = {...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
-        supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
-        createdAt:Date.now(), textHash:c.chunkId};
-      chunks.unshift(chunk); await dbPut("chunks", chunk); rewoven++;
-      if(embedConfigured()){
-        try{ await embedChunks([chunk]); }catch(_){/* 向量化失败先留着，之后可补 */}
-      }
-    }
-  }
+  const {voided, rewoven} = MC.isFillerMessage(m)
+    ? {voided: await supersedeChunksForMessages(roundOfMessage(m).map(x=>x.id),
+        "reroll:" + m.id + ":" + (m.verIdx||0)), rewoven: 0}
+    : await reweaveRound(m, "reroll:" + m.id + ":" + (m.verIdx||0));
   m.versionNote = `记忆只记当前这一版：旧版碎片作废 ${voided} 块`
     + (rewoven ? `，当前版重新织入 ${rewoven} 块。` : "，当前版太淡没织入。")
     + "重说不重复写回 Ombre。";
@@ -987,6 +1006,28 @@ async function savePersona(){ try{ await kvSet("persona", persona);}catch(_){}}
 async function loadChunks(){
 chunks = (await dbAll("chunks")).sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
 dreamLogs = (await dbAll("dreamLogs")).sort((a,b)=>b.ts-a.ts);
+await migrateLegacyChunks();
+}
+/* 存量碎片迁移：旧版按字数硬切的单方碎片，相邻合并为整轮。
+先写合并块、再删旧块；任一步失败恢复原样，原文聊天记录不动。
+合并块向量清空：有向量接口时后台重算，无则标记未向量化。 */
+async function migrateLegacyChunks(){
+const original = chunks;
+try{
+const r = MC.mergeLegacyChunks(chunks, {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽"});
+if(!r.changed) return;
+for(const c of r.added) await dbPut("chunks", c);
+for(const id of r.removedIds) await dbDel("chunks", id);
+chunks = r.chunks.sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
+if(r.added.length){
+logActivity("system","记忆碎片已按轮合并",
+`旧版单方碎片合并为 ${r.added.length} 块完整来回，钉选与显著度保留较高者。`).catch(()=>{});
+if(embedConfigured()) embedChunks(r.added).then(()=>renderPalace()).catch(()=>{});
+}
+}catch(e){
+chunks = original;
+console.warn("碎片迁移失败，已回退", e);
+}
 }
 const embedConfigured = () =>{ const c=resolveUse("embed"); return !!(c.url && c.key && c.model); };
 function pendingMessages(){ return messages.filter(m=>m.role!=="system" && m.ts > (memState.cursorTs||0) && m.text);}
@@ -1047,12 +1088,14 @@ if(!fresh.length) return {added:0, held:0};
 if(!force && freshChars < 240) return {added:0, held:freshChars};
 ingesting = true;
 try{
-// 带上游标前2条做重叠上下文，分块器内部再切
-const ctxStart = Math.max(0, (cursorIdx>=0?cursorIdx+1:messages.length-fresh.length) - 2);
-const made = MC.chunkMessages(messages.slice(ctxStart),
+// 按轮切分：只织新消息，不带重叠上下文，避免一轮来回被拆成单方碎片或重复入块
+const made = MC.chunkMessages(fresh,
 {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online"});
 const existing = new Set(chunks.map(c=>c.chunkId));
-const novel = made.filter(c=>!existing.has(c.chunkId) && c.salience > (Number(S.salienceThreshold) ?? 0.05))
+const covered = new Set(chunks.filter(c=>c.validity!=="superseded").flatMap(c=>c.msgIds||[]));
+const novel = made.filter(c=>!existing.has(c.chunkId) &&
+!c.msgIds.every(id=>covered.has(id)) &&
+c.salience > (Number(S.salienceThreshold) ?? 0.05))
 .map(c=>({...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
 supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
 createdAt:Date.now(), textHash:c.chunkId}));
@@ -1073,22 +1116,22 @@ async function backfillHistory(){
 toast("正在将历史记录写入记忆碎片…");
 memState.ingestCursorMsgId = ""; memState.ingestCursorTs = 0;
 await saveMemState();
-// 分批400条、保留6条重叠上下文
+// 全量按轮切分一次，避免分批边界拆散一轮来回
 let added = 0;
-for(let i=0;i<messages.length;i+=400){
-const slice = messages.slice(Math.max(0,i-6), i+400);
-const made = MC.chunkMessages(slice,
+const made = MC.chunkMessages(messages,
 {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online"});
 const existing = new Set(chunks.map(c=>c.chunkId));
-const novel = made.filter(c=>!existing.has(c.chunkId) && c.salience > (Number(S.salienceThreshold) ?? 0.05))
+const covered = new Set(chunks.filter(c=>c.validity!=="superseded").flatMap(c=>c.msgIds||[]));
+const novel = made.filter(c=>!existing.has(c.chunkId) &&
+!c.msgIds.every(id=>covered.has(id)) &&
+c.salience > (Number(S.salienceThreshold) ?? 0.05))
 .map(c=>({...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
 supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
 createdAt:Date.now(), textHash:c.chunkId}));
 for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
-added += novel.length;
+added = novel.length;
 if(novel.length && embedConfigured()){
-try{ await embedChunks(novel);}catch(e){ toast("向量化中断：" + friendlyError(e)); break;}
-}
+try{ await embedChunks(novel);}catch(e){ toast("向量化中断：" + friendlyError(e));}
 }
 const last = messages[messages.length-1];
 if(last){ memState.ingestCursorMsgId = last.id; memState.ingestCursorTs = last.ts; await saveMemState();}
@@ -1197,8 +1240,13 @@ return {selected:selected.map(x=>({id:x.c.chunkId, title:chunkTitle(x.c),
 body:x.c.text.slice(0,220), score:Math.round(x.score*100)/100})), diag, injection};
 }
 function chunkTitle(c){
-const first = String(c.text||"").split("\n").find(l=>l.trim() &&!l.startsWith("[")) || "记忆碎片";
-return first.replace(/^[^：]{1,8}：/,"").slice(0,36);
+const lines = String(c.text||"").split("\n").filter(l=>l.trim() && !l.startsWith("["));
+const strip = l => l.replace(/^[^：]{1,8}：/,"");
+const meLine = lines.find(l=>l.startsWith((S.nameMe||"七道")+"："));
+const youLine = lines.find(l=>l.startsWith((S.nameYou||"幽")+"："));
+if(meLine && youLine)
+return (strip(meLine).slice(0,18) + " / " + strip(youLine).slice(0,18)).slice(0,40);
+return strip(lines[0] || "记忆碎片").slice(0,36);
 }
 
 /* ----- 做梦固化 ----- */
@@ -1482,6 +1530,8 @@ return `<div class="item chunk${c.chunkId===highlightChunkId?" flash":""}" data-
 <span class="tag-chip">${label}</span>
 <span class="tag-chip">显著度 ${Math.round((c.salience||0)*100)}%</span>
 <span class="tag-chip">想起 ${c.surfaceCount||0} 次</span>
+${c.speakers && c.speakers.length>=2?'<span class="tag-chip">完整来回</span>':""}
+${c.continued?'<span class="tag-chip">续</span>':""}
 ${c.vec?'<span class="tag-chip">已向量化</span>':'<span class="tag-chip">未向量化</span>'}
 ${c.pinned?'<span class="tag-chip">置顶</span>':""}
 ${c.validity==="superseded"?'<span class="tag-chip">已被取代</span>':""}

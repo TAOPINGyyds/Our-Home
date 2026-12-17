@@ -50,64 +50,228 @@ for (const w of EMOTION_WORDS) if (String(text).includes(w)) labels.add(w);
 return [...labels].slice(0, 12);
 }
 
-/* 对话分块：累计约200字切块，块间尾部重叠≤2条约30字。
+/* 对话分块：以「轮」为单位。一轮 = 七道一条（连续多条合并）+ 幽一条回复
+（多气泡合并为一条原文）；碎片可含连续多轮直到约 200 字，在轮边界切分，
+不拆散一轮。单轮超长才在轮内切分并标注续。显著度按整块（整轮）计算。
 opts: {nameMe,nameYou,sourceType,targetChars} */
+function groupRounds(msgs) {
+const rounds = [];
+let cur = null;
+const hasRole = (r, role) => r && r.some(m => m.role === role);
+for (const m of msgs || []) {
+if (!m || m.role === "system" || !String(m.text || "").trim()) continue;
+if (m.role !== "me" && m.role !== "you") continue;
+if (!cur) { cur = [m]; continue; }
+// 七道新开口且上一轮已有幽的回复 → 新一轮；幽在完整一轮后主动开口 → 新一轮。
+// 同一方连续消息（多气泡/连发）并入同一轮。
+if ((m.role === "me" && hasRole(cur, "you")) ||
+    (m.role === "you" && hasRole(cur, "you") && hasRole(cur, "me"))) {
+rounds.push(cur); cur = [m];
+} else cur.push(m);
+}
+if (cur) rounds.push(cur);
+// 整轮都是填充语气才丢弃；轮内单条填充保留上下文
+return rounds.filter(r => r.some(m => !isFillerMessage(m)));
+}
+const roundChars = r => r.reduce((a, m) => a + String(m.text || "").length + 4, 0);
+
+/* 超长单轮在轮内切分：先按消息、再按句切，每段约 target 字，续段标注 */
+function splitLongRound(round, target) {
+const parts = [];
+let cur = [], curChars = 0;
+const pushPart = () => { if (cur.length) { parts.push(cur); cur = []; curChars = 0; } };
+for (const m of round) {
+const text = String(m.text || "").trim();
+if (text.length <= target) {
+if (cur.length && curChars + text.length + 4 > target) pushPart();
+cur.push({...m, text}); curChars += text.length + 4;
+continue;
+}
+// 单条消息本身超长：按句切，句子仍超长则硬切
+const sentences = text.match(/[^。！？!?…\n]+[。！？!?…]*\n?/g) || [text];
+let buf = "";
+const flushBuf = () => {
+while (buf) {
+const space = target - curChars - 4;
+if (space < 20) { pushPart(); continue; }
+const take = buf.slice(0, space);
+cur.push({...m, text: take, piece: true});
+curChars += take.length + 4; buf = buf.slice(space);
+if (buf) pushPart();
+}
+};
+for (const sen of sentences) {
+if (sen.length > target) {
+flushBuf();
+for (let i = 0; i < sen.length; i += target) {
+if (cur.length) pushPart();
+cur.push({...m, text: sen.slice(i, i + target), piece: true});
+curChars = Math.min(target, sen.length - i) + 4;
+if (curChars >= target) pushPart();
+}
+continue;
+}
+if (buf && buf.length + sen.length > target) flushBuf();
+buf += sen;
+}
+flushBuf();
+}
+pushPart();
+return parts.length ? parts : [round];
+}
+
 function chunkMessages(msgs, opts) {
 opts = opts || {};
 const target = opts.targetChars || 200;
 const sourceType = opts.sourceType || "online";
-const usable = (msgs || []).filter(m =>!isFillerMessage(m));
+const rounds = groupRounds(msgs);
 const chunks = [];
-let cur = [], curChars = 0;
+let curRounds = [], curChars = 0;
 const flush = () => {
-if (!cur.length) return;
-chunks.push(makeChunk(cur, opts, sourceType));
-// 尾部重叠：最后≤2条、合计约30字
-const tail = [];
-let tailChars = 0;
-for (let i = cur.length - 1; i >= 0 && tail.length < 2; i--) {
-const len = String(cur[i].text || "").length;
-if (tail.length && tailChars + len > 60) break;
-tail.unshift(cur[i]); tailChars += len;
-if (tailChars >= 30) break;
-}
-cur = tail; curChars = tail.reduce((a,m)=>a+String(m.text||"").length,0);
+if (!curRounds.length) return;
+chunks.push(makeChunk(curRounds.flat(), opts, sourceType,
+{roundCount: curRounds.length}));
+curRounds = []; curChars = 0;
 };
-for (const m of usable) {
-const len = String(m.text || "").length;
-if (cur.length && curChars + len > target && curChars >= 80) flush();
-if (!cur.includes(m)) { cur.push(m); curChars += len;}
-if (curChars >= target) flush();
+for (const round of rounds) {
+const rc = roundChars(round);
+if (rc > target) { // 单轮超长：轮内切分，续段标注
+flush();
+const parts = splitLongRound(round, target);
+parts.forEach((part, i) => chunks.push(makeChunk(part, opts, sourceType,
+{roundCount: 1, continued: i > 0, partIndex: i, partCount: parts.length})));
+continue;
 }
-// 收尾：只剩重叠尾巴时不重复成块
-const last = chunks[chunks.length - 1];
-if (cur.length &&!(last && cur.every(m => last.msgIds.includes(m.id)) && curChars < 80)) {
-const c = makeChunk(cur, opts, sourceType);
-if (!last || c.chunkId!== last.chunkId) chunks.push(c);
+if (curRounds.length && curChars + rc > target) flush();
+curRounds.push(round); curChars += rc;
 }
+flush();
 return chunks;
 }
-function makeChunk(msgs, opts, sourceType) {
+function makeChunk(msgs, opts, sourceType, extra) {
+extra = extra || {};
 const nameMe = opts.nameMe || "七道", nameYou = opts.nameYou || "幽";
 const lines = [];
+if (extra.continued) lines.push("[续]");
 let prev = null;
 for (const m of msgs) {
-if (prev && (m.ts - prev.ts > 30*60*1000 ||!sameDay(m.ts, prev.ts)))
+if (prev && (m.ts - prev.ts > 30*60*1000 || !sameDay(m.ts, prev.ts)))
 lines.push(`[${fmtStamp(m.ts)}]`);
-lines.push(`${m.role === "me"? nameMe: nameYou}：${String(m.text||"").trim()}`);
+const name = m.role === "me" ? nameMe : nameYou;
+lines.push(`${name}${m.piece && extra.continued ? "（续）" : ""}：${String(m.text||"").trim()}`);
 prev = m;
 }
 const text = lines.join("\n");
 const labels = extractLabels(text, msgs[0].ts);
 const msgIdStart = msgs[0].id, msgIdEnd = msgs[msgs.length-1].id;
+const speakers = [...new Set(msgs.map(m => m.role))];
 return {
-chunkId: `${sourceType}:${msgIdStart}:${msgIdEnd}` + (opts.idSalt ? ":" + opts.idSalt : ""),
+chunkId: `${sourceType}:${msgIdStart}:${msgIdEnd}` +
+(extra.partCount > 1 ? `:p${extra.partIndex + 1}` : "") +
+(opts.idSalt ? ":" + opts.idSalt : ""),
 sourceType, text,
-embedText: (labels.length? "关键词：" + labels.join("、") + "\n": "") + text,
-labels, msgIds: msgs.map(m=>m.id), msgIdStart, msgIdEnd,
+embedText: (labels.length ? "关键词：" + labels.join("、") + "\n" : "") + text,
+labels, msgIds: [...new Set(msgs.map(m => m.id))], msgIdStart, msgIdEnd,
 tsStart: msgs[0].ts, tsEnd: msgs[msgs.length-1].ts,
 salience: salienceOf(text),
+roundBased: true, roundCount: extra.roundCount || 1,
+speakers, continued: !!extra.continued,
 };
+}
+
+/* ---------- 存量碎片迁移：相邻单方碎片合并为整轮 ----------
+旧版按字数硬切，一轮来回常被拆成两张单方卡。迁移只处理未标记 roundBased、
+未作废的 online 碎片；原文聊天记录不动。合并后向量清空待重算，
+钉选取或、显著度取较高、想起次数相加。纯函数，失败由调用方回退。 */
+function speakersOfChunkText(text, opts) {
+opts = opts || {};
+const nameMe = opts.nameMe || "七道", nameYou = opts.nameYou || "幽";
+const found = new Set();
+for (const line of String(text || "").split("\n")) {
+if (line.startsWith(nameMe + "：") || line.startsWith(nameMe + "（续）：")) found.add("me");
+else if (line.startsWith(nameYou + "：") || line.startsWith(nameYou + "（续）：")) found.add("you");
+}
+if (found.size) return [...found];
+const generic = new Set();
+for (const line of String(text || "").split("\n")) {
+const m = line.match(/^([^：\n]{1,8})：/);
+if (m && !line.startsWith("[")) generic.add(m[1]);
+}
+return [...generic].map((_, i) => "side" + i);
+}
+function mergeLegacyChunks(chunks, opts) {
+opts = opts || {};
+const maxChars = opts.maxMergeChars || 320;
+const maxGap = opts.maxGapMs || 12 * 3600 * 1000;
+const all = chunks || [];
+const eligible = all.filter(c => c && !c.roundBased &&
+c.validity !== "superseded" && (c.sourceType === "online" || !c.sourceType))
+.sort((a, b) => (a.tsStart || 0) - (b.tsStart || 0));
+const rest = all.filter(c => !eligible.includes(c));
+if (!eligible.length) return {chunks: all, removedIds: [], added: [], changed: false};
+// 子集去重：旧版重叠切分产生的碎片若被另一块完全包含，保留大块、合并元数据
+const dropped = new Set();
+for (const a of eligible) {
+if (!a.msgIds || !a.msgIds.length) continue;
+const host = eligible.find(b => b !== a && b.msgIds && b.msgIds.length > a.msgIds.length &&
+a.msgIds.every(id => b.msgIds.includes(id)));
+if (host) {
+host.pinned = host.pinned || a.pinned;
+host.salience = Math.max(host.salience || 0, a.salience || 0);
+host.surfaceCount = Math.max(host.surfaceCount || 0, a.surfaceCount || 0);
+dropped.add(a.chunkId);
+}
+}
+const seq = eligible.filter(c => !dropped.has(c.chunkId));
+const groups = [];
+for (const c of seq) {
+const g = groups[groups.length - 1];
+const gSpeakers = g ? new Set(g.flatMap(x => speakersOfChunkText(x.text, opts))) : null;
+const cSpeakers = speakersOfChunkText(c.text, opts);
+const gChars = g ? g.reduce((a, x) => a + String(x.text || "").length, 0) : 0;
+const disjoint = g && g.every(x => !(x.msgIds || []).some(id => (c.msgIds || []).includes(id)));
+const gapOk = g && (c.tsStart || 0) - Math.max(...g.map(x => x.tsEnd || x.tsStart || 0)) <= maxGap;
+const needMerge = g && (gSpeakers.size < 2 || cSpeakers.length < 2) &&
+!(gSpeakers.size >= 2 && gChars >= 120);
+if (g && disjoint && gapOk && needMerge &&
+gChars + String(c.text || "").length <= maxChars) g.push(c);
+else groups.push([c]);
+}
+const added = [], removedIds = [...dropped], kept = [];
+for (const g of groups) {
+if (g.length === 1) { kept.push(g[0]); continue; }
+const seenLines = new Set(), lines = [];
+for (const c of g) for (const line of String(c.text || "").split("\n")) {
+if (!line.trim() || seenLines.has(line)) continue;
+seenLines.add(line); lines.push(line);
+}
+const text = lines.join("\n");
+const msgIds = [...new Set(g.flatMap(c => c.msgIds || []))];
+const labels = extractLabels(text, g[0].tsStart || Date.now());
+const merged = {
+...g[0],
+chunkId: `online:round:${msgIds[0] || g[0].chunkId}:${msgIds[msgIds.length - 1] || g[g.length-1].chunkId}:${msgIds.length}`,
+text, labels,
+embedText: (labels.length ? "关键词：" + labels.join("、") + "\n" : "") + text,
+msgIds, msgIdStart: msgIds[0] || "", msgIdEnd: msgIds[msgIds.length - 1] || "",
+tsStart: Math.min(...g.map(c => c.tsStart || Infinity)),
+tsEnd: Math.max(...g.map(c => c.tsEnd || c.tsStart || 0)),
+salience: Math.max(...g.map(c => c.salience || 0)),
+pinned: g.some(c => c.pinned),
+surfaceCount: g.reduce((a, c) => a + (c.surfaceCount || 0), 0),
+lastSurfaced: Math.max(...g.map(c => c.lastSurfaced || 0)),
+consolidated: g.every(c => c.consolidated),
+createdAt: Math.min(...g.map(c => c.createdAt || Infinity)),
+vec: "", dims: 0, model: "",
+roundBased: true, roundCount: 1,
+speakers: speakersOfChunkText(text, opts),
+mergedFrom: g.map(c => c.chunkId),
+};
+added.push(merged);
+removedIds.push(...g.map(c => c.chunkId));
+}
+return {chunks: [...rest, ...kept, ...added], removedIds, added,
+changed: added.length > 0 || dropped.size > 0};
 }
 
 /* ---------- BM25（本地实现，中文二字片段分词） ---------- */
@@ -271,12 +435,13 @@ const parts = sorted.map(c => {
 const d = new Date(c.tsStart || c.tsEnd || now);
 const week = "日一二三四五六"[d.getDay()];
 const label = SOURCE_LABEL[c.sourceType] || c.sourceType || "聊天";
-return `（${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${week} ${periodOfDay(d.getTime())} · ${relativeTime(d.getTime(), now)} · ${label}）\n${String(c.text||"").slice(0,400)}`;
+const whole = c.speakers && c.speakers.length >= 2 ? " · 完整来回" : "";
+return `（${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${week} ${periodOfDay(d.getTime())} · ${relativeTime(d.getTime(), now)} · ${label}${whole}）\n${String(c.text||"").slice(0,600)}`;
 });
 return head + "\n\n" + parts.join("\n\n");
 }
 
-const api = {clamp, isFillerMessage, salienceOf, chunkMessages, extractLabels,
+const api = {clamp, isFillerMessage, salienceOf, chunkMessages, groupRounds, speakersOfChunkText, mergeLegacyChunks, extractLabels,
 tokenize, bm25Scores, median, calibrateGate, combinedScore, properNames,
 PROBE_RE, cosineVec, normalizeVec, vecToB64, b64ToVec,
 retentionScore, planCapacityCleanup, relativeTime, periodOfDay, formatInjection};
