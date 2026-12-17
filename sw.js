@@ -1,23 +1,74 @@
-/* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。 */
-const CACHE = "you-home-v8";
+/* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。
+   界面文件网络优先：有网就拿最新版，没网才用缓存，避免旧界面被缓存钉死。 */
+const CACHE = "you-home-v9";
 const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "chat-core.js", "manifest.webmanifest",
-               "icons/icon-192.png", "icons/icon-512.png"];
+               "icons/icon-192.png", "icons/icon-512.png", "icon.svg"];
+
+async function cacheShell() {
+  const cache = await caches.open(CACHE);
+  // 逐个抓、绕开 HTTP 缓存；某个文件不存在（如不同部署的图标）不拖垮整次安装。
+  await Promise.allSettled(SHELL.map(async path => {
+    const resp = await fetch(new Request(path, { cache: "reload" }));
+    if (resp.ok) await cache.put(path, resp);
+  }));
+}
+
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(cacheShell().then(() => self.skipWaiting()));
 });
+
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys =>
-    Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))));
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
+
+self.addEventListener("message", e => {
+  if (e.data && e.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+function isShellRequest(request, url) {
+  if (request.mode === "navigate") return true;
+  return /\.(?:html|css|js|json|webmanifest)$/i.test(url.pathname) || url.pathname.endsWith("/");
+}
+
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    // reload 绕开浏览器 HTTP 缓存，确保拿到刚发布的界面文件。
+    const resp = await fetch(new Request(request, { cache: "reload" }));
+    if (resp.ok) await cache.put(request, resp.clone()).catch(() => {});
+    return resp;
+  } catch (err) {
+    const hit = await caches.match(request, { ignoreSearch: true });
+    if (hit) return hit;
+    if (request.mode === "navigate") {
+      const index = await caches.match("index.html", { ignoreSearch: true });
+      if (index) return index;
+    }
+    throw err;
+  }
+}
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(request, { ignoreSearch: true });
+  const refresh = fetch(request).then(resp => {
+    if (resp.ok) cache.put(request, resp.clone()).catch(() => {});
+    return resp;
+  });
+  if (hit) {
+    refresh.catch(() => {});
+    return hit;
+  }
+  return refresh;
+}
+
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;           // 聊天请求直接走网络
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;        // 网关/MCP/TTS 不拦截
-  e.respondWith(
-    caches.match(e.request).then(hit => hit || fetch(e.request).then(resp => {
-      const copy = resp.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
-      return resp;
-    }).catch(() => caches.match("index.html")))
-  );
+  e.respondWith(isShellRequest(e.request, url) ? networkFirst(e.request) : cacheFirst(e.request));
 });

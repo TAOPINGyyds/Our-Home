@@ -1910,6 +1910,8 @@ function setupSettingsLayout(){
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   about.innerHTML=`<h3 class="card-title">关于</h3>
     <p class="hint">幽的新家。数据存在这台设备上。</p>
+    <div class="row"><button class="btn soft" id="checkUpdateBtn">检查更新</button></div>
+    <p class="hint">界面有新版时会自动更新；没更新到就点这里。只清界面缓存，不动你的记录。</p>
     ${standalone ? "" : `<p class="hint">想让它像 app 一样全屏打开：点浏览器菜单里的「添加到主屏幕」，以后从桌面图标进来，就没有地址栏了。</p>
     <div class="row"><button class="btn soft" id="installBtn">添加到主屏幕</button></div>`}`;
   const ib = about.querySelector("#installBtn");
@@ -1917,6 +1919,8 @@ function setupSettingsLayout(){
     if(deferredInstall){ deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; }
     else toast("点浏览器菜单（⋮ 或分享按钮）里的「添加到主屏幕」");
   };
+  const ub = about.querySelector("#checkUpdateBtn");
+  if(ub) ub.onclick = ()=>checkForUpdate(ub);
   panelEls.about.appendChild(about);
   page.appendChild(layout); layout.append(nav,panels);
   bindDiy(); bindMemorySettings(); renderVaultCount();
@@ -2008,6 +2012,85 @@ function bindMemorySettings(){
   cd.onchange=async()=>{S.cooldownEnabled=cd.checked;await saveSettings();};
 }
 
+/* ---------- 界面更新（service worker） ---------- */
+let swRegistration = null;
+let swReloading = false;
+const SW_RELOAD_KEY = "you-home-sw-reloaded-at";
+
+function reloadForNewShell() {
+  if (swReloading) return;
+  // 防循环刷新：15 秒内刚因更新刷新过就不再刷，之后的新版仍可正常接管。
+  try {
+    const last = Number(sessionStorage.getItem(SW_RELOAD_KEY) || 0);
+    if (Date.now() - last < 15000) return;
+    sessionStorage.setItem(SW_RELOAD_KEY, String(Date.now()));
+  } catch (e) { /* sessionStorage 不可用时靠 swReloading 兜底 */ }
+  swReloading = true;
+  location.reload();
+}
+
+async function checkForUpdate(btn) {
+  if (!("serviceWorker" in navigator) || !location.protocol.startsWith("http")) {
+    toast("这个打开方式没法检查更新，从网址打开再试");
+    return;
+  }
+  if (!navigator.onLine) { toast("现在没网，连上网再检查更新"); return; }
+  const oldText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
+  try {
+    // 先确认新版界面确实能从网络拿到，再清缓存，避免离线时把离线界面也清掉。
+    const probe = await fetch(new Request("index.html", { cache: "reload" }));
+    if (!probe.ok) throw new Error("probe failed");
+    const reg = swRegistration || await navigator.serviceWorker.getRegistration() ||
+      await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+    swRegistration = reg;
+    await reg.update();
+    if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+    // 只清界面 shell 缓存；IndexedDB 里的聊天/记忆/设置一概不动。
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(k => k.startsWith("you-home-")).map(k => caches.delete(k)));
+    }
+    toast("正在换到最新版…");
+    try { sessionStorage.setItem(SW_RELOAD_KEY, String(Date.now())); } catch (e) {}
+    location.reload();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = oldText || "检查更新"; }
+    toast("没检查成功，确认有网后再试一次");
+  }
+}
+
+function setupServiceWorker() {
+  if (!("serviceWorker" in navigator) || !location.protocol.startsWith("http")) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // 首次安装接管不刷新；已有旧版被新版替换时自动刷新一次拿到新界面。
+    if (hadController) reloadForNewShell();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    swRegistration = reg;
+    reg.addEventListener("updatefound", () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "installed" && navigator.serviceWorker.controller) {
+          toast("新版到了，正在更新…");
+          worker.postMessage({ type: "SKIP_WAITING" });
+        }
+      });
+    });
+    reg.update().catch(() => {});
+    // 回到前台时顺手查一次更新，节流到最多每 5 分钟一次。
+    let lastCheck = Date.now();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastCheck < 5 * 60 * 1000) return;
+      lastCheck = Date.now();
+      reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+}
+
 /* ---------- 启动 ---------- */
 (async ()=>{
   await openDB(); await loadSettings();
@@ -2016,6 +2099,5 @@ function bindMemorySettings(){
   await loadMessages(); await loadMemories(); await loadDiary();
   renderPalace(); updateStorageStatus();
   ingestNewMessages(false).catch(()=>{});
-  if("serviceWorker" in navigator && location.protocol.startsWith("http"))
-    navigator.serviceWorker.register("sw.js").catch(()=>{});
+  setupServiceWorker();
 })();
