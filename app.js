@@ -133,7 +133,6 @@ async function loadSettings(){
   if(!Array.isArray(S.ombreTools)) S.ombreTools = [];
   // 副模型方案：旧网关配置自动生成「当前网关」方案并设为默认副模型，不丢数据
   try{ if(window.ProfileCore && ProfileCore.ensureGatewayProfile(S, uid)) saveSettingsLocal(); }catch(_){}
-  try{ if(window.GroupCore && GroupCore.ensureGroup(S, uid)) saveSettingsLocal(); }catch(_){}
   // MCP 列表里的 Ombre 与联动区共用一份配置：只配过一处就自动补齐另一处，
   // 两份冲突以 MCP 那份为准（动向记一笔，见 boot）。用户不用配两遍。
   try{
@@ -292,7 +291,7 @@ $("#themeBtn").onclick = () => { buzz();
 };
 
 /* ---------- 页签 ---------- */
-const PAGE_ORDER = ["chat","group","memory","diary","activity","settings"];
+const PAGE_ORDER = ["chat","memory","diary","activity","settings"];
 let currentPage = "chat";
 function goPage(name, animate=true){
   if(!PAGE_ORDER.includes(name)) name = "chat";
@@ -302,7 +301,6 @@ function goPage(name, animate=true){
   $$("#tabbar button").forEach(x=>x.classList.toggle("active", x.dataset.page===name));
   $$("#drawer .drawer-nav button[data-page]").forEach(x=>x.classList.toggle("active", x.dataset.page===name));
   if(name==="activity") renderActivity();
-  if(name==="group") renderGroup();
   $$(".page").forEach(p=>{
     const on = p.id === "page-"+name;
     p.classList.toggle("active", on);
@@ -422,12 +420,37 @@ function recalledHTML(m){
     ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}
     <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p>`, "recalled");
 }
+function fileChipHTML(a, dlAttr){
+  const kind = a.kind || ChatCore.classifyAttachment(a.name, a.type);
+  const label = {text:"文本文件",pdf:"PDF 文档",docx:"Word 文档",audio:"音频文件",file:"文件"}[kind] || "文件";
+  const note = a.textContent ? "内容已随消息发送" : (a.note || "");
+  return `<span class="file-chip"><span class="file-chip-main"><strong>${esc(a.name||"未命名文件")}</strong><small>${label}${a.size?" · "+ChatCore.formatBytes(a.size):""}${note?" · "+esc(note):""}</small></span><button type="button" class="file-dl" ${dlAttr}>保存</button></span>`;
+}
 function mediaHTML(m){
   if(!m.media) return "";
   const list = Array.isArray(m.media) ? m.media : [m.media];
-  return list.map(a=>a.type.startsWith("video")
-    ? `<video src="${a.data}" controls playsinline preload="metadata"></video>`
-    : `<img src="${a.data}" alt="图片" loading="lazy" decoding="async">`).join("");
+  return list.map((a,i)=>{
+    const t=String(a.type||"");
+    if(t.startsWith("video")) return `<video src="${a.data}" controls playsinline preload="metadata"></video>`;
+    if(t.startsWith("image")) return `<img src="${a.data}" alt="图片" loading="lazy" decoding="async">`;
+    return fileChipHTML(a, `data-file-dl="${i}"`);
+  }).join("");
+}
+function outputFilesHTML(m){
+  if(m.role!=="you" || m.streaming || !m.text) return "";
+  const files = ChatCore.extractOutputFiles(m.text);
+  if(!files.length) return "";
+  return `<div class="output-files">${files.map((f,i)=>fileChipHTML({name:f.name,type:"text/plain",kind:ChatCore.classifyAttachment(f.name,""),size:new Blob([f.content]).size,textContent:f.content}, `data-out-dl="${i}"`)).join("")}</div>`;
+}
+function downloadBlob(blob, name){
+  const url=URL.createObjectURL(blob); const a=document.createElement("a");
+  a.href=url; a.download=name||"文件"; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),4000); toast("已保存「"+(name||"文件")+"」");
+}
+function downloadAttachment(a){
+  if(a.textContent!=null && !a.data){ downloadBlob(new Blob([a.textContent],{type:"text/plain;charset=utf-8"}), a.name); return; }
+  if(a.data){ const el=document.createElement("a"); el.href=a.data; el.download=a.name||"文件"; document.body.appendChild(el); el.click(); el.remove(); toast("已保存「"+(a.name||"文件")+"」"); return; }
+  toast("这个文件没有可保存的内容");
 }
 /* 回复样子：日常短句拆小气泡 / 整段。只改显示，原文 m.text 不动。 */
 function bodyHTML(m){
@@ -469,7 +492,7 @@ function renderMessages(){
       <div class="msg-main">
       <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time></div>
       ${thinkingHTML(m)}
-      ${bodyHTML(m)}
+      ${bodyHTML(m)}${outputFilesHTML(m)}
       ${m.interrupted ? foldHTML("回复中断 · 已生成部分保留，可点重说", "", "fold-interrupted") : ""}
       <time class="time-below">${fmtTime(m.ts)}</time>
       ${tokenLineHTML(m)}
@@ -492,6 +515,13 @@ function renderMessages(){
   box.querySelectorAll("[data-who]").forEach(el => el.onclick = () => {
     buzz(); if(el.dataset.who === "you") openProfileCard(); else goSettings("appearance");
   });
+  box.querySelectorAll("[data-file-dl],[data-out-dl]").forEach(btn=>btn.onclick=e=>{
+    e.stopPropagation();
+    const m=messages.find(x=>x.id===btn.closest(".msg").dataset.id); if(!m) return;
+    if(btn.dataset.outDl!=null){ const f=ChatCore.extractOutputFiles(m.text)[Number(btn.dataset.outDl)];
+      if(f) downloadBlob(new Blob([f.content],{type:"text/plain;charset=utf-8"}), f.name); }
+    else { const list=Array.isArray(m.media)?m.media:[m.media]; const a=list[Number(btn.dataset.fileDl)]; if(a) downloadAttachment(a); }
+  });
   box.querySelectorAll("[data-chunk-jump]").forEach(el => el.onclick = () => jumpToChunk(el.dataset.chunkJump));
   bindMsgMenus(box);
 }
@@ -502,7 +532,7 @@ function bindMsgMenus(box){
     if(!m) return;
     let timer = null, longPressed = false;
     el.addEventListener("pointerdown", e => {
-      if(e.target.closest("button,details,a,video")) return;
+      if(e.target.closest("button,details,a,video,.file-chip")) return;
       longPressed = false;
       timer = setTimeout(() => { longPressed = true; buzz(14); openMsgMenu(m); }, 500);
     });
@@ -665,24 +695,86 @@ function showMsgInfo(m){
     <div class="row"><button class="btn soft" id="infoClose">关闭</button></div>`);
   $("#infoClose").onclick = closeModal;
 }
-$("#fileInput").onchange = e => {
+$("#fileInput").onchange = async e => {
   const files = [...e.target.files]; e.target.value="";
   for(const f of files){
     if(pendingAttach.length >= 6){ toast("附件上限为 6 个"); break; }
     if(f.size > 12*1024*1024){ toast("「"+f.name+"」超过 12MB，无法本地存储"); continue; }
-    if(f.type.startsWith("image/") && f.type !== "image/gif"){
-      compressImageFile(f).then(data=>{
-        pendingAttach.push({type:"image/jpeg", name:f.name, data}); renderAttachPreview();
-      }).catch(()=>{ const r=new FileReader();
-        r.onload=()=>{ pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
-        r.readAsDataURL(f); });
-    }else{
-      const r = new FileReader();
-      r.onload = () => { pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
-      r.readAsDataURL(f);
-    }
+    try{ pendingAttach.push(await readAttachment(f)); }
+    catch(err){ toast("「"+f.name+"」读取失败"); }
+    renderAttachPreview();
   }
 };
+async function readAttachment(f){
+  const kind = ChatCore.classifyAttachment(f.name, f.type);
+  const base = {type:f.type||"application/octet-stream", name:f.name, size:f.size, kind};
+  if(kind==="image" && f.type!=="image/gif"){
+    try{ return {...base, type:"image/jpeg", data:await compressImageFile(f)}; }catch(_){}
+  }
+  if(kind==="text"){
+    const text = await f.text();
+    return {...base, textContent:text.slice(0,200000),
+      note:text.length>200000?"内容过长，已截取前 200000 字":""};
+  }
+  if(kind==="pdf" || kind==="docx"){
+    const buf = await f.arrayBuffer();
+    let text=""; try{ text = kind==="pdf" ? await extractPdfText(buf) : await extractDocxText(buf); }catch(_){}
+    const data = await blobToDataUrl(f);
+    return {...base, data, textContent:text||undefined,
+      note:text?"已抽取文本随消息发送":"未能抽取文本，幽读不到内容，可另发 txt/md"};
+  }
+  const data = await blobToDataUrl(f);
+  if(kind==="image"||kind==="video") return {...base, data};
+  return {...base, data, note:kind==="audio"?"音频暂不能转文字，幽读不到内容":"此类型无法解析，幽读不到内容"};
+}
+function blobToDataUrl(blob){ return new Promise((res,rej)=>{ const r=new FileReader();
+  r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(blob); }); }
+async function inflateBytes(bytes){
+  if(typeof DecompressionStream==="undefined") throw new Error("no inflate");
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function extractDocxText(buf){
+  const bytes=new Uint8Array(buf), dv=new DataView(buf);
+  for(let i=0;i<bytes.length-30;i++){
+    if(dv.getUint32(i,true)!==0x04034b50) continue;
+    const method=dv.getUint16(i+8,true), compSize=dv.getUint32(i+18,true);
+    const nameLen=dv.getUint16(i+26,true), extraLen=dv.getUint16(i+28,true);
+    const name=new TextDecoder().decode(bytes.slice(i+30,i+30+nameLen));
+    const start=i+30+nameLen+extraLen;
+    if(name==="word/document.xml"){
+      const comp=bytes.slice(start,start+compSize);
+      const raw=method===8?await inflateBytes(comp):comp;
+      const xml=new TextDecoder().decode(raw);
+      return xml.replace(/<w:p[ >]/g,"\n<w:p ").replace(/<[^>]+>/g,"")
+        .replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").replace(/\n{3,}/g,"\n\n").trim();
+    }
+    if(compSize>0) i=start+compSize-1;
+  }
+  return "";
+}
+async function extractPdfText(buf){
+  const bytes=new Uint8Array(buf);
+  const latin=new TextDecoder("latin1").decode(bytes);
+  const chunks=[]; let idx=0;
+  while(true){
+    const s=latin.indexOf("stream",idx); if(s<0) break;
+    const e=latin.indexOf("endstream",s); if(e<0) break;
+    let start=s+6; if(latin[start]==="\r")start++; if(latin[start]==="\n")start++;
+    let end=e; while(end>start && (latin[end-1]==="\n"||latin[end-1]==="\r")) end--;
+    let content=latin.slice(start,end);
+    try{ content=new TextDecoder("latin1").decode(await inflateBytes(bytes.slice(start,end))); }catch(_){}
+    const texts=[...content.matchAll(/\((?:\\.|[^\\()])*\)\s*Tj/g)].map(m=>m[0].slice(1,m[0].lastIndexOf(")")));
+    const arrays=[...content.matchAll(/\[((?:\((?:\\.|[^\\()])*\)|[^\]])*)\]\s*TJ/g)]
+      .map(m=>[...m[1].matchAll(/\((?:\\.|[^\\()])*\)/g)].map(x=>x[0].slice(1,-1)).join(""));
+    for(const t of [...texts,...arrays]){
+      const clean=t.replace(/\\([()\\])/g,"$1").replace(/\\n/g,"\n");
+      if(/[\u4e00-\u9fffA-Za-z0-9]/.test(clean)) chunks.push(clean);
+    }
+    idx=e+9;
+  }
+  return chunks.join("\n").trim();
+}
 async function compressImageFile(file){
   const url = URL.createObjectURL(file);
   try{
@@ -702,12 +794,15 @@ function renderAttachPreview(){
   const p=$("#attachPreview");
   if(!pendingAttach.length){ p.classList.add("hidden"); p.innerHTML=""; syncComposer(); return; }
   p.classList.remove("hidden");
-  p.innerHTML = pendingAttach.map((a,i)=>`
-    <span class="attach-chip">
-      ${a.type.startsWith("video")?`<video src="${a.data}" muted></video>`:`<img src="${a.data}" alt="">`}
+  p.innerHTML = pendingAttach.map((a,i)=>{
+    const t=String(a.type||"");
+    const inner=t.startsWith("video")?`<video src="${a.data}" muted></video>`
+      :t.startsWith("image")?`<img src="${a.data}" alt="">`
+      :`<span class="attach-file"><strong>${esc(a.name||"文件")}</strong><small>${ChatCore.formatBytes(a.size||0)}${a.textContent?" · 内容随消息发送":a.note?" · "+esc(a.note):""}</small></span>`;
+    return `<span class="attach-chip${t.startsWith("image")||t.startsWith("video")?"":" attach-chip-file"}">${inner}
       <button type="button" class="attach-del" data-attach-del="${i}" aria-label="去掉这个附件">
         <svg class="ic"><use href="#i-close"/></svg></button>
-    </span>`).join("");
+    </span>`;}).join("");
   p.querySelectorAll("[data-attach-del]").forEach(b=>b.onclick=()=>{
     pendingAttach.splice(Number(b.dataset.attachDel),1); renderAttachPreview();
   });
@@ -774,11 +869,12 @@ async function sendUser(text, media){
 function historyForApi(recall, beforeIdx, format){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
   const recent = scope.slice(-40);
-  let lastImgIdx = -1;
-  recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i; });
+  let lastImgIdx = -1, lastFileIdx = -1;
+  recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i;
+    if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i; });
   const hist = recent.map((m,i)=>({
     role: m.role==="you" ? "assistant" : "user",
-    content: ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx}) }))
+    content: ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx}) }))
     .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
@@ -3988,7 +4084,7 @@ async function applySnapshotData(data){
   if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
   if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)}; await saveSettings(); }
   await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
-  await loadOmbre(); await loadActivity(); await loadReminders(); await loadGroupMessages(); renderGroup();
+  await loadOmbre(); await loadActivity(); await loadReminders();
   renderPalace(); renderActivity(); updateStatus();
 }
 let syncing = false;
@@ -4200,226 +4296,11 @@ async function importNuojiji(file){
 
 
 /* ---------- 多人群聊 ---------- */
-let groupMessages = [], groupRunning = false, groupPaused = false;
+let groupMessages = [];
 async function loadGroupMessages(){
   try{ groupMessages = (await dbAll("groupMessages")).sort((a,b)=>a.ts-b.ts); }
   catch(_){ groupMessages = []; }
 }
-function currentRoom(){
-  GroupCore.ensureGroup(S, uid);
-  return S.groupRooms.find(r=>r.id===S.groupRoomId) || S.groupRooms[0];
-}
-function memberAvatarHTML(m){
-  if(m && m.builtin==="you") return avatarHTML("you");
-  if(m && m.avatar) return `<img class="avatar-img" src="${m.avatar}" alt="">`;
-  return esc(((m && m.name) || "成").slice(0,1));
-}
-function groupProfileOptions(sel){
-  const opts = (S.modelProfiles||[]).filter(p=>p.kind!=="embed")
-    .map(p=>`<option value="${esc(p.id)}" ${sel===p.id?"selected":""}>${esc(p.name)}${p.model?" · "+esc(p.model):""}</option>`).join("");
-  return `<option value="" ${sel===""?"selected":""}>现有网关</option>
-    <option value="__none__" ${sel==="__none__"?"selected":""}>未选方案</option>` + opts;
-}
-function renderGroup(){
-  const list = $("#groupMsgList"); if(!list) return;
-  GroupCore.ensureGroup(S, uid);
-  const room = currentRoom();
-  const sel = $("#groupRoomSel");
-  if(sel) sel.innerHTML = S.groupRooms.map(r=>
-    `<option value="${esc(r.id)}" ${r.id===room.id?"selected":""}>${esc(r.name)}</option>`).join("");
-  const mode = $("#groupMode"); if(mode) mode.value = room.mode || "all";
-  const members = GroupCore.roomMembers(S, room);
-  const bar = $("#groupMemberBar");
-  if(bar) bar.innerHTML = `<span class="avatar serif">${avatarHTML("me")}</span><span>${esc(S.nameMe||"七道")}</span>`
-    + members.map(m=>`<span class="avatar serif ${m.enabled?"":"dim"}">${memberAvatarHTML(m)}</span><span class="${m.enabled?"":"dim"}">${esc(m.name)}${m.enabled?"":"（停用）"}</span>`).join("");
-  const roomMsgs = groupMessages.filter(m=>m.roomId===room.id);
-  list.innerHTML = roomMsgs.length ? roomMsgs.map(m=>{
-    const mine = m.memberId === "me";
-    const member = S.groupMembers.find(x=>x.id===m.memberId);
-    return `<div class="msg ${mine?"me":"you"} group-msg" data-id="${esc(m.id)}">
-      <span class="avatar serif">${mine?avatarHTML("me"):memberAvatarHTML(member||{name:m.name})}</span>
-      <div class="msg-main">
-        <div class="meta"><span class="who-name">${esc(m.name||"成员")}</span><time class="time-meta">${fmtTime(m.ts)}</time></div>
-        <div class="body">${esc(m.text)}</div>
-      </div></div>`;
-  }).join("") : `<div class="empty">暂无群聊记录。发一条消息，或 @名字点名某位成员。</div>`;
-  const ml = $("#groupMemberList");
-  if(ml) ml.innerHTML = S.groupMembers.map(m=>`
-    <div class="card group-member" data-id="${esc(m.id)}">
-      <div class="row" style="align-items:center">
-        <span class="avatar serif">${memberAvatarHTML(m)}</span>
-        <input class="gm-name" value="${esc(m.name)}" aria-label="成员名称">
-        <label class="check-field"><input type="checkbox" class="gm-enabled" ${m.enabled?"checked":""}><span>启用</span></label>
-      </div>
-      <label class="field"><span>模型方案</span><select class="gm-profile">${groupProfileOptions(m.profileId)}</select></label>
-      <label class="field"><span>身份说明（系统提示）</span><textarea class="gm-system" rows="2">${esc(m.system||"")}</textarea></label>
-      <div class="row">
-        <label class="btn soft">更换头像<input type="file" class="gm-avatar" accept="image/*" hidden></label>
-        <button class="btn soft gm-save">保存成员</button>
-        ${m.builtin?"":`<button class="btn danger gm-del">删除成员</button>`}
-      </div>
-    </div>`).join("");
-  bindGroupMembers();
-  const pause = $("#groupPauseBtn");
-  if(pause) pause.classList.toggle("hidden", !groupRunning);
-}
-function bindGroupMembers(){
-  $$("#groupMemberList .group-member").forEach(card=>{
-    const id = card.dataset.id;
-    const member = () => S.groupMembers.find(m=>m.id===id);
-    card.querySelector(".gm-save").onclick = async ()=>{
-      const m = member(); if(!m) return;
-      m.name = card.querySelector(".gm-name").value.trim() || m.name;
-      m.enabled = card.querySelector(".gm-enabled").checked;
-      m.profileId = card.querySelector(".gm-profile").value;
-      m.system = card.querySelector(".gm-system").value;
-      if(m.builtin==="you") S.nameYou = m.name;
-      await saveSettings(); renderGroup(); renderAvatars();
-      logActivity("action","群聊成员已更新",m.name+(m.enabled?"（启用）":"（停用）")).catch(()=>{});
-      toast("成员已保存");
-    };
-    const del = card.querySelector(".gm-del");
-    if(del) del.onclick = async ()=>{
-      const m = member(); if(!m) return;
-      S.groupMembers = S.groupMembers.filter(x=>x.id!==id);
-      for(const r of S.groupRooms) r.memberIds = (r.memberIds||[]).filter(x=>x!==id);
-      await saveSettings(); renderGroup();
-      logActivity("action","群聊成员已删除",m.name).catch(()=>{});
-    };
-    card.querySelector(".gm-avatar").onchange = async e=>{
-      const file = e.target.files[0]; const m = member(); if(!file || !m) return;
-      const url = URL.createObjectURL(file); const img = new Image();
-      await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
-      const side = Math.min(img.naturalWidth, img.naturalHeight);
-      const c = document.createElement("canvas"); c.width = c.height = 256;
-      c.getContext("2d").drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,256,256);
-      URL.revokeObjectURL(url);
-      let data = c.toDataURL("image/webp",.88);
-      if(!data.startsWith("data:image/webp")) data = c.toDataURL("image/png");
-      m.avatar = data; if(m.builtin==="you") S.avatarYou = data;
-      await saveSettings(); renderGroup(); renderAvatars(); toast("头像已更新，仅存于本机");
-    };
-  });
-}
-function memberConfig(m){
-  if(m.profileId === "__none__") return null;
-  if(!m.profileId) return resolveUse("chat");
-  const p = (S.modelProfiles||[]).find(x=>x.id===m.profileId);
-  if(!p) return null;
-  return {url:p.url||"", key:p.key||"", model:p.model||"", format:p.format||"openai", name:p.name};
-}
-async function streamGroupMember(cfg, msgs, onText){
-  const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
-  const isAnthropic = cfg.format === "anthropic";
-  const url = base + (isAnthropic ? "/v1/messages" : "/v1/chat/completions");
-  const headers = {"Content-Type":"application/json"};
-  let payload;
-  if(isAnthropic){
-    if(cfg.key) headers["x-api-key"] = cfg.key;
-    headers["anthropic-version"] = "2023-06-01";
-    headers["anthropic-dangerous-direct-browser-access"] = "true";
-    payload = {model:cfg.model||"default", max_tokens:4096, stream:true, messages:msgs};
-  }else{
-    if(cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
-    payload = {model:cfg.model||"default", stream:true, messages:msgs};
-  }
-  const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
-  if(!resp.ok) throw new Error("接口返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
-  const reader = resp.body.getReader(), dec = new TextDecoder();
-  let buf="", out="";
-  while(true){
-    const {done, value} = await reader.read(); if(done) break;
-    buf += dec.decode(value, {stream:true});
-    const parts = buf.split("\n"); buf = parts.pop();
-    for(const line of parts){
-      const s = line.trim(); if(!s.startsWith("data:")) continue;
-      const data = s.slice(5).trim(); if(data==="[DONE]") continue;
-      try{ const delta = ChatCore.parseStreamDelta(JSON.parse(data), isAnthropic);
-        if(delta.text){ out += delta.text; onText(out); } }catch(_){}
-    }
-  }
-  return ChatCore.extractThinkTags(out).text.trim();
-}
-async function sendGroup(){
-  const input = $("#groupInput"); const text = input.value.trim();
-  if(!text || groupRunning) return;
-  input.value = "";
-  const room = currentRoom();
-  const mine = {id:uid(), roomId:room.id, memberId:"me", name:S.nameMe||"七道", text, ts:Date.now(), updatedAt:Date.now()};
-  groupMessages.push(mine); await dbPut("groupMessages", mine); renderGroup();
-  const members = GroupCore.roomMembers(S, room);
-  const speakers = GroupCore.speakersFor(text, members, room.mode || "all");
-  if(!speakers.length){ toast("暂无启用成员"); return; }
-  groupRunning = true; groupPaused = false; renderGroup();
-  for(const member of speakers){
-    if(groupPaused) break;
-    const cfg = memberConfig(member);
-    const draft = {id:uid(), roomId:room.id, memberId:member.id, name:member.name,
-      text: member.name + "正在回复…", ts:Date.now(), updatedAt:Date.now()};
-    groupMessages.push(draft); renderGroup();
-    try{
-      if(!cfg || !cfg.url) throw new Error("未选择可用模型方案，请在成员管理中选择方案");
-      const roomMsgs = groupMessages.filter(m=>m.roomId===room.id && m.id!==draft.id);
-      const ctx = GroupCore.buildContext(member, members, roomMsgs, S.nameMe||"七道");
-      const reply = await streamGroupMember(cfg, ctx, t=>{
-        draft.text = ActionCore.stripForDisplay(stripPrivateForDisplay(t));
-        const el = document.querySelector(`.group-msg[data-id="${draft.id}"] .body`);
-        if(el) el.textContent = draft.text;
-      });
-      draft.text = ActionCore.parseActions(reply || "").text || "（未回复）";
-      draft.updatedAt = Date.now();
-      await dbPut("groupMessages", draft);
-      logActivity("action","群聊发言",member.name+" 在「"+room.name+"」回复").catch(()=>{});
-    }catch(e){
-      draft.text = "回复失败：" + friendlyError(e); draft.updatedAt = Date.now();
-      await dbPut("groupMessages", draft);
-      logActivity("system","群聊发言失败",member.name+"："+friendlyError(e)).catch(()=>{});
-    }
-    renderGroup();
-  }
-  groupRunning = false; renderGroup();
-  if(groupPaused) logActivity("action","群聊发言已暂停","房间「"+room.name+"」").catch(()=>{});
-}
-function setupGroup(){
-  const send = $("#groupSendBtn"); if(!send || send.dataset.bound) return;
-  send.dataset.bound = "1";
-  send.onclick = sendGroup;
-  $("#groupInput").addEventListener("keydown", e=>{
-    if(e.key==="Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); sendGroup(); }
-  });
-  $("#groupPauseBtn").onclick = ()=>{ groupPaused = true; toast("本轮发言结束后暂停"); };
-  $("#groupRoomSel").onchange = async e=>{ S.groupRoomId = e.target.value; await saveSettings(); renderGroup(); };
-  $("#groupMode").onchange = async e=>{ currentRoom().mode = e.target.value; currentRoom().updatedAt = Date.now(); await saveSettings(); };
-  $("#groupRoomNew").onclick = async ()=>{
-    const name = prompt("房间名称", "新房间"); if(!name) return;
-    const room = {id:uid(), name:name.slice(0,24), memberIds:S.groupMembers.map(m=>m.id),
-      mode:"all", createdAt:Date.now(), updatedAt:Date.now()};
-    S.groupRooms.push(room); S.groupRoomId = room.id;
-    await saveSettings(); renderGroup();
-    logActivity("action","群聊房间已创建",room.name).catch(()=>{});
-  };
-  $("#groupRoomDel").onclick = async ()=>{
-    if(S.groupRooms.length <= 1){ toast("至少保留一个房间"); return; }
-    const room = currentRoom();
-    if(!confirm("删除房间「"+room.name+"」及其群聊记录？")) return;
-    for(const m of groupMessages.filter(x=>x.roomId===room.id)) await dbDel("groupMessages", m.id);
-    groupMessages = groupMessages.filter(x=>x.roomId!==room.id);
-    S.groupRooms = S.groupRooms.filter(r=>r.id!==room.id);
-    S.groupRoomId = S.groupRooms[0].id;
-    await saveSettings(); renderGroup();
-    logActivity("action","群聊房间已删除",room.name).catch(()=>{});
-  };
-  $("#groupMemberAdd").onclick = async ()=>{
-    const m = GroupCore.normMember({name:"新成员", profileId:"__none__", enabled:true,
-      system:"你是新加入群聊的 AI 成员，以自己的身份说话。"}, uid);
-    S.groupMembers.push(m);
-    for(const r of S.groupRooms){ r.memberIds = r.memberIds || []; if(!r.memberIds.includes(m.id)) r.memberIds.push(m.id); }
-    await saveSettings(); renderGroup();
-    logActivity("action","群聊成员已添加",m.name).catch(()=>{});
-    toast("已添加成员，请填写名称并选择模型方案");
-  };
-}
-
 /* ---------- 启动 ---------- */
 /* 每一步独立容错：一个模块挂了不拖死全站；数据加载失败绝不写回空默认。 */
 async function bootStep(name, fn, errors){
@@ -4459,8 +4340,8 @@ async function bootStep(name, fn, errors){
   if(ombreSyncConflict){ ombreSyncConflict=false;
     logActivity("system", "Ombre 配置已统一", "MCP 配置和联动区之前填了两份不一样的，已以 MCP 那份为准，两处现在共用一份，不用再配。").catch(()=>{}); }
   await bootStep("提醒", loadReminders, errors);
+  await bootStep("历史群聊数据保留", loadGroupMessages, errors);
   await bootStep("聊天记录", loadMessages, errors);
-  await bootStep("群聊", async ()=>{ setupGroup(); await loadGroupMessages(); renderGroup(); }, errors);
   clearTimeout(skelTimer);
   await bootStep("长期记忆", loadMemories, errors);
   await bootStep("日记", loadDiary, errors);

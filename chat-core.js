@@ -344,11 +344,53 @@ function parseDataUrl(data){
 const m = String(data||"").match(/^data:([^;,]+);base64,([\s\S]+)$/);
 return m? {mediaType:m[1], base64:m[2]}: null;
 }
+const TEXT_EXTS = new Set(["md","markdown","txt","text","json","jsonl","csv","tsv","log","xml","html","htm","css","js","mjs","ts","tsx","jsx","py","java","c","h","cpp","cs","go","rs","sh","yml","yaml","toml","ini","cfg","sql","srt","vtt"]);
+function fileExt(name){ const m=String(name||"").toLowerCase().match(/\.([a-z0-9]+)$/); return m?m[1]:""; }
+function classifyAttachment(name,type){
+  type=String(type||"").toLowerCase(); const ext=fileExt(name);
+  if(type.startsWith("image/")) return "image";
+  if(type.startsWith("video/")) return "video";
+  if(type.startsWith("audio/")) return "audio";
+  if(ext==="pdf"||type==="application/pdf") return "pdf";
+  if(ext==="docx") return "docx";
+  if(TEXT_EXTS.has(ext)||type.startsWith("text/")||type==="application/json") return "text";
+  return "file";
+}
+function formatBytes(n){ n=Number(n)||0; if(n<1024) return n+" B"; if(n<1048576) return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(1)+" MB"; }
+function fileMedia(m){ return mediaList(m).filter(a=>a && !String(a.type||"").startsWith("image") && !String(a.type||"").startsWith("video")); }
+function attachmentForApi(a, includeFull){
+  const name=a.name||"未命名文件";
+  if(a.textContent){
+    if(!includeFull) return "【文件："+name+"】（内容已在前面的消息中提供）";
+    const body=String(a.textContent).slice(0,60000);
+    const trunc=String(a.textContent).length>60000?"\n…（文件过长，已截取前 60000 字）":"";
+    return "【文件："+name+"】\n"+body+trunc+"\n【文件结束："+name+"】";
+  }
+  return "【文件："+name+"】（"+(a.note||"此文件无法解析为文本，内容未提供")+"）";
+}
+function extractOutputFiles(text){
+  const out=[]; const src=String(text||"");
+  const marker=/\[\[文件:([^\]]+)\]\]([\s\S]*?)\[\[\/文件\]\]/g; let m;
+  while((m=marker.exec(src))) out.push({name:m[1].trim(),content:m[2].replace(/^\n|\n$/g,"")});
+  const fence=/```([^\n`]*)\n([\s\S]*?)```/g;
+  while((m=fence.exec(src))){
+    const info=m[1].trim();
+    const named=info.match(/(?:filename|file|name)\s*=\s*"?([^"\s]+)"?/i);
+    const asName=/^[\w.\-\u4e00-\u9fff]+\.[a-z0-9]{1,8}$/i.test(info)?info:null;
+    const lang=(info.split(/\s+/)[0]||"").toLowerCase();
+    const extMap={markdown:"md",md:"md",javascript:"js",typescript:"ts",python:"py",json:"json",html:"html",css:"css",text:"txt",txt:"txt",csv:"csv",xml:"xml",yaml:"yaml",yml:"yml",sql:"sql",sh:"sh",bash:"sh"};
+    if(named) out.push({name:named[1],content:m[2].replace(/\n$/,"")});
+    else if(asName) out.push({name:asName,content:m[2].replace(/\n$/,"")});
+    else if(extMap[lang] && m[2].trim().length>=20) out.push({name:"幽的文件."+extMap[lang],content:m[2].replace(/\n$/,"")});
+  }
+  const seen=new Set(); return out.filter(f=>{const k=f.name+"\0"+f.content; if(seen.has(k))return false; seen.add(k); return true;});
+}
 function buildMessageContent(m, format, opts){
 opts = opts || {};
 const imgs = imageMedia(m);
 const hasVideo = mediaList(m).some(a => String(a.type||"").startsWith("video"));
 let text = String(m.text || "");
+for(const a of fileMedia(m)) text=(text?text+"\n\n":"")+attachmentForApi(a, opts.includeFiles!==false);
 if (m.visionDesc) text = (text? text + "\n": "") + "【图片内容 · 图片理解模型读取】" + m.visionDesc;
 else if (imgs.length &&!opts.includeImages) text = (text? text + "\n": "") + "[图片]";
 if (hasVideo) text = (text? text + "\n": "") + "[视频]";
@@ -364,7 +406,7 @@ const parts = [{type:"text", text: text || "请看这张图片。"}];
 for (const a of imgs) parts.push({type:"image_url", image_url:{url:a.data}});
 return parts;
 }
-const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
