@@ -70,7 +70,8 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
   showTokens:false, ombreConnType:"httpStream", ombreTools:[],
-  modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:""} };
+  modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:""},
+  cloudAutoSync:false, cloudPush:false, cloudVault:false, vapidPublicKey:"" };
 let S = {...DEFAULTS};
 let settingsLoaded = false;
 let ombreSyncConflict = false; // 启动迁移时两份配置冲突，动向里记一笔
@@ -2347,6 +2348,12 @@ $("#importBackup").onchange = async e=>{
   }catch(_){ toast("文件无法读取，请确认是导出的备份"); }
   e.target.value="";
 };
+const _nj=$("#importNuojiji"); if(_nj) _nj.onchange = async e=>{
+  try{ const r = await importNuojiji(e.target.files[0]);
+    toast("Nuojiji 记忆已导入：碎片 "+r.chunks.length+"、卡片 "+r.cards.length+"、事实 "+r.facts.length);
+  }catch(err){ toast(err.message || "导入失败，请确认是 Nuojiji 导出的 JSON"); }
+  e.target.value="";
+};
 $("#clearBtn").onclick = async ()=>{
   if(!confirm("真的清空这台设备上的聊天、记忆和日记吗？清空前建议先导出备份。")) return;
   for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders"]) await dbClear(s); activity=[]; reminders=[];
@@ -2460,6 +2467,11 @@ async function extractAndSealPrivate(text){
   const clean=stripPrivateForDisplay(text);
   for(const note of notes){
     try{
+      if(S.cloudVault && cloudReady()){
+        const r = await fetch("/api/vault", {method:"POST", credentials:"same-origin",
+          headers:{"content-type":"application/json"}, body: JSON.stringify({text:note})});
+        if(r.ok){ renderCloudVaultCount(); continue; }
+      }
       const key=await vaultKey();
       const iv=crypto.getRandomValues(new Uint8Array(12));
       const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(note));
@@ -2658,7 +2670,10 @@ function setupSettingsLayout(){
   bindDiy(); bindMemorySettings(); renderVaultCount(); bindProfileSettings();
   const vc=$("#vaultClear"); if(vc) vc.onclick=async()=>{
     if(!confirm("删除全部私藏？此操作不可恢复。"))return;
-    await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount(); toast("私藏已删除");
+    await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount();
+    if(cloudReady()){ try{ await fetch("/api/vault", {method:"DELETE", credentials:"same-origin",
+      headers:{"x-confirm-delete":"yes"}}); renderCloudVaultCount(); }catch(_){} }
+    toast("私藏已删除");
   };
 }
 function rangeField(key,label,min,max,step,unit){
@@ -3550,6 +3565,226 @@ $("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Num
 }
 
 
+/* ---------- 云同步与小后端 ----------
+   后端为同一 Cloudflare Workers 项目的 /api。未绑定云端存储、未设置密码时
+   优雅降级：本地功能不受影响，状态如实显示。同步不含密钥与私藏正文。 */
+let cloudStatus = null;
+async function fetchCloudStatus(){
+  try{
+    const r = await fetch("/api/status", {credentials:"same-origin"});
+    if(!r.ok) throw new Error("no-backend");
+    cloudStatus = await r.json();
+  }catch(_){ cloudStatus = {backend:false}; }
+  renderCloudStatus();
+  return cloudStatus;
+}
+function cloudReady(){ return !!(cloudStatus && cloudStatus.backend && cloudStatus.kvBound && cloudStatus.authed); }
+function renderCloudStatus(){
+  const el = $("#cloudStatus"); if(!el) return;
+  const st = cloudStatus;
+  if(!st){ el.textContent = "后端状态：正在检测"; return; }
+  if(!st.backend){ el.textContent = "后端状态：未连接（当前为静态托管或单文件版本，云同步不可用，本地功能不受影响）"; return; }
+  el.textContent = "后端状态：已连接"
+    + " · 密码锁" + (st.passwordSet ? (st.authed ? "已启用（已登录）" : "已启用（未登录）") : "未设置")
+    + " · 云端存储" + (st.kvBound ? "已绑定" : "未绑定")
+    + " · 推送密钥" + (st.vapidSet ? "已设置" : "未设置")
+    + " · 私藏服务端密钥" + (st.vaultKeySet ? "已设置" : "未设置");
+}
+function localSnapshotState(){
+  return { messages, memories, diary, chunks, dreamLogs, activity, reminders,
+    ombreLedger, ombreMirror, persona, memState, settings:S };
+}
+async function applySnapshotData(data){
+  const stores = {messages:"messages", memories:"memories", diary:"diary", chunks:"chunks",
+    dreamLogs:"dreamLogs", activity:"activity", reminders:"reminders",
+    ombreLedger:"ombreLedger", ombreMirror:"ombreMirror"};
+  for(const [name, store] of Object.entries(stores))
+    for(const item of data[name] || []) await dbPut(store, item);
+  if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
+  if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
+  if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)}; await saveSettings(); }
+  await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
+  await loadOmbre(); await loadActivity(); await loadReminders();
+  renderPalace(); renderActivity(); updateStatus();
+}
+let syncing = false;
+async function syncNow(manual){
+  const note = $("#cloudSyncNote");
+  const say = t => { if(note) note.textContent = t; };
+  if(syncing) return;
+  await fetchCloudStatus();
+  if(!cloudReady()){
+    say(cloudStatus && cloudStatus.backend
+      ? "同步未执行：请先完成下方引导（绑定云端存储、设置密码后登录）。"
+      : "同步未执行：当前没有后端，记录仅存于本机。");
+    if(manual) toast("云同步暂不可用，见设置中的引导");
+    return;
+  }
+  syncing = true; say("同步状态：同步中…");
+  try{
+    const got = await (await fetch("/api/sync", {credentials:"same-origin"})).json();
+    const remote = got.snapshot ? got.snapshot.data : {};
+    const {data, stats} = CloudCore.mergeSnapshot(localSnapshotState(), remote);
+    await applySnapshotData(data);
+    const put = await fetch("/api/sync", {method:"PUT", credentials:"same-origin",
+      headers:{"content-type":"application/json"},
+      body: JSON.stringify({deviceId: localStorage.getItem("you-home-device") || "", data: CloudCore.buildSnapshot(localSnapshotState())})});
+    if(!put.ok) throw new Error("上传失败");
+    await syncPushPlan();
+    await pullPushQueue();
+    const added = Object.values(stats).reduce((n,s)=>n+s.added,0);
+    const conflicts = Object.values(stats).reduce((n,s)=>n+s.conflicts,0);
+    say("同步状态：已同步 · " + fmtTime(Date.now()) + (added ? " · 新增 " + added + " 条" : ""));
+    logActivity("system", "云同步完成",
+      "合并新增 " + added + " 条" + (conflicts ? "，冲突 " + conflicts + " 处已保留较新版本" : "") + "。密钥与私藏正文未上传。").catch(()=>{});
+    if(manual) toast("同步完成");
+  }catch(e){
+    say("同步状态：失败（" + (e.message || e) + "），本地记录不受影响，可稍后重试。");
+    if(manual) toast("同步失败，本地记录不受影响");
+  }finally{ syncing = false; }
+}
+/* 主动消息计划上云：时段/上限/待发队列（幽已排队的主动消息与提醒） */
+async function syncPushPlan(){
+  if(!cloudReady()) return;
+  const queue = reminders.filter(r=>!r.done && r.at > Date.now())
+    .map(r=>({id:"rem-"+r.id, text:"提醒你一下："+r.text, at:r.at}));
+  await fetch("/api/push/plan", {method:"PUT", credentials:"same-origin",
+    headers:{"content-type":"application/json"},
+    body: JSON.stringify({enabled:S.proactiveEnabled!==false, start:S.proactiveStart,
+      end:S.proactiveEnd, maxPerDay:S.proactiveMax, queue})}).catch(()=>{});
+}
+async function pullPushQueue(){
+  if(!cloudReady()) return;
+  try{
+    const r = await (await fetch("/api/push/queue", {credentials:"same-origin"})).json();
+    const ids = [];
+    for(const q of r.messages || []){
+      if(messages.some(m=>m.id === "push-"+q.id)) { ids.push(q.id); continue; }
+      const m = {id:"push-"+q.id, role:"you", text:q.text, ts:q.sentAt || Date.now(), proactive:true};
+      messages.push(m); ChatCore.ensureVersions(m); await dbPut("messages", m); ids.push(q.id);
+      logActivity("proactive", "主动消息已送达", q.text).catch(()=>{});
+    }
+    if(ids.length){
+      renderMessages();
+      await fetch("/api/push/queue/ack", {method:"POST", credentials:"same-origin",
+        headers:{"content-type":"application/json"}, body: JSON.stringify({ids})});
+    }
+  }catch(_){}
+}
+const b64urlBytes = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+async function generateVapidKeys(){
+  const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign","verify"]);
+  const pub = await crypto.subtle.exportKey("raw", pair.publicKey);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  S.vapidPublicKey = b64urlBytes(pub);
+  await saveSettings();
+  const box = $("#vapidKeyBox");
+  if(box){ box.classList.remove("hidden");
+    box.innerHTML = "公钥 VAPID_PUBLIC_KEY（已存本机）：<br><code>" + esc(S.vapidPublicKey) + "</code><br>"
+      + "私钥 VAPID_PRIVATE_KEY（复制到 Cloudflare 密钥后请勿外传，本机不保存）：<br><code>" + esc(jwk.d) + "</code>"; }
+}
+async function subscribePush(){
+  if(!("serviceWorker" in navigator) || !("PushManager" in window))
+    throw new Error("当前浏览器不支持通知推送");
+  if(!S.vapidPublicKey) throw new Error("请先生成推送密钥并在 Cloudflare 设置");
+  const perm = await Notification.requestPermission();
+  if(perm !== "granted") throw new Error("通知权限未授予");
+  const reg = await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(S.vapidPublicKey.replace(/-/g,"+").replace(/_/g,"/")
+    + "=".repeat((4 - S.vapidPublicKey.length % 4) % 4)), c=>c.charCodeAt(0));
+  const sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:key});
+  const r = await fetch("/api/push/subscribe", {method:"POST", credentials:"same-origin",
+    headers:{"content-type":"application/json"}, body: JSON.stringify(sub.toJSON())});
+  if(!r.ok) throw new Error("订阅登记失败");
+}
+function setupCloudCard(){
+  const page = $("#page-settings"); if(!page || $("#cloudCard")) return;
+  const card = document.createElement("div"); card.className = "card"; card.id = "cloudCard";
+  card.innerHTML = `<h3 class="card-title">云同步</h3>
+    <p class="hint" id="cloudStatus">后端状态：正在检测</p>
+    <p class="hint">聊天、记忆、日记与设置经登录鉴权后存于云端，多设备按更新时间合并。密钥与私藏正文不进入同步。</p>
+    <label class="check-field"><input type="checkbox" id="cloudAutoSync"><span>自动同步（打开应用时）</span></label>
+    <div class="row"><button class="btn soft" id="cloudSyncBtn">立即同步</button></div>
+    <p class="hint" id="cloudSyncNote">同步状态：尚未同步</p>
+    <label class="check-field"><input type="checkbox" id="cloudPush"><span>通知推送（主动消息与提醒）</span></label>
+    <p class="hint">推送不携带正文，打开应用后消息自动进入聊天。未设置推送密钥时降级为应用内提醒。</p>
+    <div class="row"><button class="btn soft" id="vapidGenBtn">生成推送密钥</button></div>
+    <p class="hint hidden" id="vapidKeyBox"></p>
+    <label class="check-field"><input type="checkbox" id="cloudVault"><span>私藏云端保管</span></label>
+    <p class="hint">开启后私藏经加密连接送至服务端，以服务端密钥加密存储，本机不留正文、不可查看，仅显示条数，可整体删除。未开启时私藏加密存于本机。</p>
+    <p class="hint" id="cloudVaultCount"></p>
+    <h4 class="card-title">后端启用引导</h4>
+    <p class="hint">1. 打开 Cloudflare 控制台，进入 Workers 和 Pages，打开 our-home 项目。</p>
+    <p class="hint">2. 进入存储和数据库，创建 KV 命名空间，名称任意（如 our-home-kv）。</p>
+    <p class="hint">3. 回到 our-home 项目设置，绑定中添加 KV 命名空间，变量名称填 HOME_KV，选择刚创建的命名空间。</p>
+    <p class="hint">4. 在设置的环境变量与密钥中添加密钥 HOME_PASSWORD，值为自设访问密码；需要私藏云端保管时再添加 VAULT_KEY，值为任意长字符串。</p>
+    <p class="hint">5. 需要通知推送时，先点上方「生成推送密钥」，再添加 VAPID_PUBLIC_KEY 与 VAPID_PRIVATE_KEY 两个密钥。</p>
+    <p class="hint">6. 保存后重新部署（部署页重试最新部署，或等待下一次代码推送自动部署），刷新本页确认后端状态。</p>
+    <p class="hint">Nuojiji 记忆迁移：在 Nuojiji 记忆宫殿导出整角色记忆 JSON，或使用其备份 JSON，在下方「导入 Nuojiji 记忆」选择文件即可。向量不迁移，导入后本机重新向量化。</p>`;
+  const panels = page.querySelectorAll(".settings-panel");
+  const data = [...panels].find(p=>p.dataset.panel==="data");
+  (data || page).appendChild(card);
+  const auto = $("#cloudAutoSync"); auto.checked = !!S.cloudAutoSync;
+  auto.onchange = async e=>{ S.cloudAutoSync = e.target.checked; await saveSettings();
+    if(e.target.checked) syncNow(false); };
+  $("#cloudSyncBtn").onclick = ()=>syncNow(true);
+  $("#vapidGenBtn").onclick = async ()=>{ try{ await generateVapidKeys(); toast("推送密钥已生成，请按引导填入 Cloudflare"); }
+    catch(e){ toast("生成失败：" + (e.message || e)); } };
+  const push = $("#cloudPush"); push.checked = !!S.cloudPush;
+  push.onchange = async e=>{
+    if(e.target.checked){
+      try{ await subscribePush(); S.cloudPush = true; await saveSettings(); await syncPushPlan();
+        toast("通知推送已开启"); logActivity("system","通知推送已开启","主动消息与提醒将推送至通知栏。").catch(()=>{}); }
+      catch(err){ e.target.checked = false; toast(err.message || "开启失败"); }
+    } else { S.cloudPush = false; await saveSettings(); }
+  };
+  const cv = $("#cloudVault"); cv.checked = !!S.cloudVault;
+  cv.onchange = async e=>{ S.cloudVault = e.target.checked; await saveSettings(); renderCloudVaultCount(); };
+  if(!localStorage.getItem("you-home-device")) localStorage.setItem("you-home-device", uid());
+  fetchCloudStatus().then(()=>{ renderCloudVaultCount();
+    if(S.cloudAutoSync) syncNow(false); else pullPushQueue(); });
+}
+async function renderCloudVaultCount(){
+  const el = $("#cloudVaultCount"); if(!el) return;
+  if(!S.cloudVault || !cloudReady()){ el.textContent = ""; return; }
+  try{
+    const r = await (await fetch("/api/vault", {credentials:"same-origin"})).json();
+    el.textContent = "云端私藏 · 已封存 " + (r.count || 0) + " 条";
+  }catch(_){ el.textContent = ""; }
+}
+/* Nuojiji 记忆导入：碎片进向量碎片库，摘要进卡片，事实进事实层，去重后记动向。 */
+async function importNuojiji(file){
+  const data = JSON.parse(await file.text());
+  const r = CloudCore.parseNuojiji(data);
+  if(!r.total) throw new Error("文件中未识别到 Nuojiji 记忆（碎片、摘要或事实）");
+  let addedChunks = 0;
+  for(const c of r.chunks){
+    if(chunks.some(x=>x.chunkId === c.chunkId)) continue;
+    const full = {sourceType:"nuojiji", embedText:c.text.slice(0,600), labels:[], msgIds:[],
+      msgIdStart:"", msgIdEnd:"", tsStart:c.ts, tsEnd:c.ts, vec:"", dims:0, model:"",
+      supersededBy:"", lastSurfaced:0, createdAt:Date.now(), textHash:c.chunkId, ...c};
+    chunks.push(full); await dbPut("chunks", full); addedChunks++;
+  }
+  for(const card of r.cards){
+    if(memories.some(m=>m.id === card.id)) continue;
+    memories.unshift(card); await dbPut("memories", card);
+  }
+  for(const f of r.facts){
+    if(memories.some(m=>m.id === f.id)) continue;
+    const m = {id:f.id, kind:"fact", origin:"nuojiji", timeless:true,
+      title:f.text.slice(0,40), body:f.text, confidence:f.confidence,
+      pinned:f.pinned, tags:["Nuojiji 导入"], ts:f.ts, importance:4};
+    memories.unshift(m); await dbPut("memories", m);
+  }
+  renderPalace();
+  logActivity("system", "Nuojiji 记忆已导入",
+    "碎片 " + addedChunks + " 块、摘要卡片 " + r.cards.length + " 张、事实 " + r.facts.length + " 条。向量待本机重新计算。").catch(()=>{});
+  embedMissing().catch(()=>{});
+  return r;
+}
+
+
 /* ---------- 启动 ---------- */
 /* 每一步独立容错：一个模块挂了不拖死全站；数据加载失败绝不写回空默认。 */
 async function bootStep(name, fn, errors){
@@ -3577,6 +3812,7 @@ async function bootStep(name, fn, errors){
   await bootStep("侧边栏", ()=>setupDrawer(), errors);
   await bootStep("动向版块", ()=>setupActivity(), errors);
   await bootStep("主动消息卡", ()=>setupProactiveCard(), errors);
+  await bootStep("云同步卡", ()=>setupCloudCard(), errors);
   await bootStep("模型拉取", ()=>setupModelFetchers(), errors);
   await bootStep("页面联动", ()=>bindLinkage(), errors);
   await bootStep("状态显示", ()=>{ renderReplyStyleBtn(); updateStatus(); renderMcpServers(); }, errors);

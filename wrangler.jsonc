@@ -1,10 +1,26 @@
 {
-  // Our-Home · Cloudflare Workers 静态托管配置
-  // 纯静态单页应用，仓库根目录即站点根目录。
+  // Our-Home · Cloudflare Workers 配置：静态站 + 小后端（worker.js）同一项目。
+  // 未绑定 KV、未设置密码时优雅降级，静态站照常可用。
   "name": "our-home",
+  "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": ".",
-    "not_found_handling": "single-page-application"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  // 主动消息定时检查（每 30 分钟）。未绑定 KV 时自动跳过。
+  "triggers": { "crons": ["*/30 * * * *"] }
+  // 云端存储绑定：在 Cloudflare 控制台创建 KV 命名空间后，
+  // 取消下面注释并填入命名空间 id（或在控制台项目设置「绑定」中添加，
+  // 变量名称 HOME_KV）。未绑定时云同步/推送/私藏云端保管不可用，其余功能不受影响。
+  // ,"kv_namespaces": [
+  //   { "binding": "HOME_KV", "id": "在此填入 KV 命名空间 id" }
+  // ]
+  // 密钥在 Cloudflare 控制台「设置 → 环境变量与密钥」中添加，不要写进代码：
+  //   HOME_PASSWORD     访问密码（设置后整站需登录）
+  //   VAULT_KEY         私藏服务端加密密钥（任意长字符串）
+  //   VAPID_PUBLIC_KEY  通知推送公钥（应用内「生成推送密钥」生成）
+  //   VAPID_PRIVATE_KEY 通知推送私钥
 }

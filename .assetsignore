@@ -3,3 +3,7 @@ wrangler.jsonc
 .assetsignore
 README.md
 .github
+worker.js
+*.test.js
+*.test.mjs
+preview-single.html

@@ -1,7 +1,7 @@
 /* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。
    界面文件网络优先：有网就拿最新版，没网才用缓存，避免旧界面被缓存钉死。 */
-const CACHE = "you-home-v22";
-const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "chat-core.js", "action-core.js", "profile-core.js", "manifest.webmanifest",
+const CACHE = "you-home-v23";
+const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "chat-core.js", "action-core.js", "profile-core.js", "cloud-core.js", "manifest.webmanifest",
                "icons/icon-192.png", "icons/icon-512.png", "icon.svg"];
 
 async function cacheShell() {
@@ -66,9 +66,23 @@ async function cacheFirst(request) {
   return refresh;
 }
 
+self.addEventListener("push", e => {
+  // 推送不携带正文：只唤醒并提示，打开应用后消息自动进入聊天。
+  e.waitUntil(self.registration.showNotification("我们的家", {
+    body: "幽有话想说", icon: "icons/icon-192.png", badge: "icons/icon-192.png",
+    tag: "our-home-proactive" }));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({type: "window", includeUncontrolled: true}).then(list => {
+    for (const c of list) if ("focus" in c) return c.focus();
+    return clients.openWindow("./");
+  }));
+});
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;           // 聊天请求直接走网络
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;        // 网关/MCP/TTS 不拦截
+  if (url.pathname.startsWith("/api/")) return;      // 小后端接口不缓存
   e.respondWith(isShellRequest(e.request, url) ? networkFirst(e.request) : cacheFirst(e.request));
 });
