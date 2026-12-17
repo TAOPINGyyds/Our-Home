@@ -68,9 +68,9 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
   ombreUrl:"", ombreToken:"", ombreHeaders:"", ombreAuto:false,
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
-  ombreDailyLimit:5,
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
-  showTokens:false, ombreConnType:"httpStream", ombreTools:[] };
+  showTokens:false, ombreConnType:"httpStream", ombreTools:[],
+  modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:""} };
 let S = {...DEFAULTS};
 let settingsLoaded = false;
 let ombreSyncConflict = false; // 启动迁移时两份配置冲突，动向里记一笔
@@ -92,6 +92,8 @@ async function loadSettings(){
   S = ChatCore.mergeSettings(DEFAULTS, fromLocal, fromDb);
   if(!Array.isArray(S.mcpServers)) S.mcpServers = [];
   if(!Array.isArray(S.ombreTools)) S.ombreTools = [];
+  // 副模型方案：旧网关配置自动生成「当前网关」方案并设为默认副模型，不丢数据
+  try{ if(window.ProfileCore && ProfileCore.ensureGatewayProfile(S, uid)) saveSettingsLocal(); }catch(_){}
   // MCP 列表里的 Ombre 与联动区共用一份配置：只配过一处就自动补齐另一处，
   // 两份冲突以 MCP 那份为准（动向记一笔，见 boot）。用户不用配两遍。
   try{
@@ -121,6 +123,21 @@ async function flushSettings(){
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "hidden") flushSettings(); });
 window.addEventListener("pagehide", ()=>{ flushSettings(); saveUiState(); });
 const maskKey = k => k ? "已保存（…"+k.slice(-4)+"）" : "还没填";
+/* 副模型方案解析：选了方案用方案，未选按规则回退（见 profile-core.js） */
+const resolveUse = place => ProfileCore.resolveUse(S, place);
+function profileOptionsHTML(place){
+  const use = ProfileCore.useOf(S), sel = use[place] || "";
+  const aux = ["dream","summary","growth"].includes(place);
+  const head = aux
+    ? `<option value="" ${sel===""?"selected":""}>默认副模型</option><option value="__main__" ${sel==="__main__"?"selected":""}>主模型（当前网关）</option>`
+    : place === "embed"
+      ? `<option value="" ${sel===""?"selected":""}>现有向量接口</option>`
+      : `<option value="" ${sel===""?"selected":""}>现有网关设置</option>`;
+  const opts = (S.modelProfiles||[])
+    .filter(p=> place==="embed" ? p.kind==="embed" : p.kind!=="embed")
+    .map(p=>`<option value="${esc(p.id)}" ${sel===p.id?"selected":""}>${esc(p.name)}${p.model?" · "+esc(p.model):""}</option>`).join("");
+  return head + opts;
+}
 
 /* ---------- 主题 A/B/C ---------- */
 function applyAppearance(){
@@ -670,7 +687,7 @@ function historyForApi(recall, beforeIdx){
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(recall && recall.injection) blocks.push(recall.injection);
-  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt()));
+  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}));
   blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
   if(blocks.length)
     return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
@@ -699,7 +716,7 @@ async function replyFromYou(opts){
   let failed = false;
   try{
     const onText = t => { if(bodyEl()) bodyEl().textContent = ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text; scrollChat(); };
-    const result = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
+    const result = resolveUse("chat").url ? await streamFromGateway(recall, onText, beforeIdx)
                               : await demoReply(onText, beforeIdx);
     const fullRaw = typeof result === "string" ? result : result.text;
     const thinkSplit = ChatCore.extractThinkTags(fullRaw || "");
@@ -843,19 +860,20 @@ const sleep = ms => new Promise(r=>setTimeout(r,ms));
 
 /* 流式连接现有网关（只连不动） */
 async function streamFromGateway(recalled, onText, beforeIdx){
-  const base = S.gatewayUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
-  const isAnthropic = S.format === "anthropic";
+  const cfg = resolveUse("chat");
+  const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
+  const isAnthropic = cfg.format === "anthropic";
   const url = base + (isAnthropic ? "/v1/messages" : "/v1/chat/completions");
   const headers = {"Content-Type":"application/json"};
   let payload;
   if(isAnthropic){
-    if(S.gatewayKey) headers["x-api-key"] = S.gatewayKey;
+    if(cfg.key) headers["x-api-key"] = cfg.key;
     headers["anthropic-version"] = "2023-06-01";
     headers["anthropic-dangerous-direct-browser-access"] = "true";
-    payload = {model:S.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx)};
+    payload = {model:cfg.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx)};
   }else{
-    if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
-    payload = {model:S.model||"default", stream:true, stream_options:{include_usage:true},
+    if(cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
+    payload = {model:cfg.model||"default", stream:true, stream_options:{include_usage:true},
       messages:historyForApi(recalled, beforeIdx)};
   }
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
@@ -879,7 +897,7 @@ async function streamFromGateway(recalled, onText, beforeIdx){
       }catch(_){/* 忽略心跳行 */}
     }
   }
-  return {text:out, thinking:thinking||undefined, usage, elapsedMs:Date.now()-startedAt, model:S.model||""};
+  return {text:out, thinking:thinking||undefined, usage, elapsedMs:Date.now()-startedAt, model:cfg.model||""};
 }
 
 /* ---------- 语音：朗读 TTS + 输入识别 ---------- */
@@ -967,13 +985,14 @@ async function loadChunks(){
 chunks = (await dbAll("chunks")).sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
 dreamLogs = (await dbAll("dreamLogs")).sort((a,b)=>b.ts-a.ts);
 }
-const embedConfigured = () =>!!(S.embedUrl && S.embedKey && S.embedModel);
+const embedConfigured = () =>{ const c=resolveUse("embed"); return !!(c.url && c.key && c.model); };
 function pendingMessages(){ return messages.filter(m=>m.role!=="system" && m.ts > (memState.cursorTs||0) && m.text);}
 function unconsolidatedChunks(){ return chunks.filter(c=>!c.consolidated);}
 
 /* ----- embedding 接口：批量32、超时、重试、归一化 ----- */
 async function embedBatch(texts, isQuery){
-const base = S.embedUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
+const cfg = resolveUse("embed");
+const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
 const out = [];
 for(let i=0;i<texts.length;i+=32){
 const slice = texts.slice(i,i+32);
@@ -984,8 +1003,8 @@ try{
 const ctl = new AbortController();
 const timer = setTimeout(()=>ctl.abort(), isQuery? 3000: 15000);
 const resp = await fetch(base + "/v1/embeddings", {method:"POST", signal:ctl.signal,
-headers:{"Content-Type":"application/json", "Authorization":"Bearer "+S.embedKey},
-body:JSON.stringify({model:S.embedModel, input:slice})});
+headers:{"Content-Type":"application/json", "Authorization":"Bearer "+cfg.key},
+body:JSON.stringify({model:cfg.model, input:slice})});
 clearTimeout(timer);
 if(!resp.ok) throw new Error("向量接口返回 " + resp.status);
 const j = await resp.json();
@@ -1005,7 +1024,7 @@ const vecs = await embedBatch(list.map(c=>c.embedText || c.text), false);
 for(let i=0;i<list.length;i++){
 list[i].vec = MC.vecToB64(vecs[i]);
 list[i].dims = vecs[i].length;
-list[i].model = S.embedModel;
+list[i].model = resolveUse("embed").model;
 await dbPut("chunks", list[i]);
 }
 return list.length;
@@ -1183,7 +1202,7 @@ return first.replace(/^[^：]{1,8}：/,"").slice(0,36);
 let dreaming = false;
 async function dreamConsolidate(manual){
 if(dreaming) return;
-if(!S.gatewayUrl){ if(manual) toast("做梦需要模型，请先连接网关"); return;}
+if(!resolveUse("dream").url){ if(manual) toast("做梦需要模型：请连接网关，或在设置中选择副模型方案"); return;}
 const depth = S.dreamDepth === "deep"? "deep": "light";
 const maxChunks = depth==="deep"? 60: 24, maxChars = depth==="deep"? 16000: 8000;
 const material = unconsolidatedChunks()
@@ -1203,7 +1222,7 @@ const prompt = "你是"+(S.nameYou||"幽")+"的记忆固化过程。阅读下面
 + "\n卡片0-4张，领悟0-2条（单件不算领悟），挂念≤3条。"
 + "\n旧的工作记忆：" + (persona.workingMemory || "（无）")
 + "\n\n碎片：\n" + picked.map((c,i)=>`${c.text}`).join("\n\n");
-const raw = await callModelOnce(prompt);
+const raw = await callModelOnce(prompt, "dream");
 const match = raw.match(/\{[\s\S]*\}/);
 const r = JSON.parse(match? match[0]: raw);
 const now = Date.now();
@@ -1269,25 +1288,41 @@ dreamConsolidate(false).catch(()=>{});
 
 /* ----- 辅助层：摘要/事实抽取（可关，不喧宾夺主） ----- */
 function memKind(m){ return m.kind || "imported";}
-async function callModelOnce(prompt){
-const base = S.gatewayUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
-const model = S.memModel || S.model || "default";
-const isAnthropic = S.format === "anthropic";
+async function callModelOnce(prompt, place){
+place = place || "dream";
+const cfg = resolveUse(place);
+const label = ProfileCore.PLACE_LABEL[place] || "辅助";
+if(!cfg.url) throw new Error(label + "未配置模型：请连接网关，或在「设置 · API 设置 · 模型方案」中选择方案");
+const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
+const model = cfg.model || "default";
+const isAnthropic = cfg.format === "anthropic";
 const headers = {"Content-Type":"application/json"};
 let url, payload;
 if(isAnthropic){
-if(S.gatewayKey) headers["x-api-key"] = S.gatewayKey;
+if(cfg.key) headers["x-api-key"] = cfg.key;
 headers["anthropic-version"] = "2023-06-01";
 headers["anthropic-dangerous-direct-browser-access"] = "true";
 url = base + "/v1/messages";
 payload = {model, max_tokens:3000, messages:[{role:"user", content:prompt}]};
 }else{
-if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
+if(cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
 url = base + "/v1/chat/completions";
 payload = {model, messages:[{role:"user", content:prompt}]};
 }
-const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
-if(!resp.ok) throw new Error("模型返回 " + resp.status);
+let resp;
+try{ resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)}); }
+catch(e){
+  const msg = label + "调用失败（方案「" + cfg.name + "」）：连不上，地址可能填错，或对方不允许网页直接访问（跨域拦截）。未自动换用其他模型。";
+  logActivity("system", label + "模型调用失败", msg).catch(()=>{});
+  throw new Error(msg);
+}
+if(!resp.ok){
+  const msg = label + "调用失败（方案「" + cfg.name + "」）：对方返回 " + resp.status
+    + (resp.status===401||resp.status===403 ? "，密钥不正确或无权限" : "")
+    + "。未自动换用其他模型。";
+  logActivity("system", label + "模型调用失败", msg).catch(()=>{});
+  throw new Error(msg);
+}
 const j = await resp.json();
 return isAnthropic? (j.content||[]).map(c=>c.text||"").join(""): (j.choices?.[0]?.message?.content || "");
 }
@@ -1295,7 +1330,7 @@ let organizing = false;
 async function organizeMemory(manual){
 if(organizing) return;
 if(S.summaryAux === false){ if(manual) toast("摘要辅助层已关闭"); return;}
-if(!S.gatewayUrl){ if(manual) toast("摘要整理需要模型，请先连接网关"); return;}
+if(!resolveUse("summary").url){ if(manual) toast("摘要整理需要模型：请连接网关，或在设置中选择副模型方案"); return;}
 const batch = pendingMessages();
 if(batch.length < 6){ if(manual) toast("新对话不足，暂不整理摘要"); return;}
 organizing = true;
@@ -1304,7 +1339,7 @@ const convo = batch.map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"
 const prompt = "你是记忆整理员。把下面对话整理成 JSON，只输出 JSON。格式："
 + '{"summary":"小摘要，保留情绪线索与关系关键时刻","facts":[{"text":"永久事实","confidence":0.9,"evidence":"证据原话","tags":[],"importance":3}],"todos":[{"text":"挂念或约定","tags":[]}],"emotion":"情感标签","tags":[]}'
 + "\n\n对话：\n" + convo;
-const raw = await callModelOnce(prompt);
+const raw = await callModelOnce(prompt, "summary");
 const match = raw.match(/\{[\s\S]*\}/);
 const result = JSON.parse(match? match[0]: raw);
 const now = Date.now(), added = [];
@@ -1348,7 +1383,7 @@ if($("#statVec")) $("#statVec").textContent = chunks.filter(c=>c.vec).length;
 if($("#statUncons")) $("#statUncons").textContent = unconsolidatedChunks().length;
 if($("#statFacts")) $("#statFacts").textContent = facts.length;
 if($("#vectorHint")) $("#vectorHint").textContent = embedConfigured()
-? `向量模式已启用（${S.embedModel}）：${chunks.filter(c=>c.vec).length}/${chunks.length} 块已向量化。`
+? `向量模式已启用（${resolveUse("embed").model}）：${chunks.filter(c=>c.vec).length}/${chunks.length} 块已向量化。`
 : "向量模式未启用：填写向量接口（地址/密钥/模型）后启用向量化；当前使用关键词 BM25 召回。";
 if($("#cursorHint")) $("#cursorHint").textContent =
 `摄入进度：${memState.ingestCursorTs? "已织入到 "+fmtTime(memState.ingestCursorTs)+" 的对话": "还没开始织入"}`
@@ -1876,12 +1911,11 @@ function ombreFriendlyError(e){
 let ombreQueueOpen = false;
 function renderOmbreStatus(){
   const q = $("#ombreQueueCount"), st = $("#ombreStatus"), list = $("#ombreQueueList");
-  const cap = S.ombreDailyLimit == null ? 5 : Math.max(0, Math.round(Number(S.ombreDailyLimit) || 0));
   const sentToday = OC.countSentToday(ombreLedger);
   if(q) q.textContent = ombreQueue.length
     ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "" : "（自动写回未开启）")
-      + ` · 今日已写回 ${sentToday} / ${cap} 条`
-    : `待写回队列为空 · 今日已写回 ${sentToday} / ${cap} 条`;
+      + ` · 今日已写回 ${sentToday} 条`
+    : `待写回队列为空 · 今日已写回 ${sentToday} 条`;
   if(st) st.textContent = ombreStatus;
   const toggle = $("#ombreQueueToggle");
   if(toggle){
@@ -2019,15 +2053,9 @@ async function processOmbreQueue(manual){
   const events = [];
   try{
     await compactOmbreQueue();
-    const remaining = OC.dailyRemaining(S.ombreDailyLimit, ombreLedger);
-    if(remaining <= 0){
-      ombreStatus = "今日写回已达上限，剩余条目留待次日发送。";
-      if(manual) toast(ombreStatus);
-      return events;
-    }
     const tools = await ombreTools(server);
     const byName = Object.fromEntries(tools.map(t=>[t.name, t]));
-    for(const cand of [...ombreQueue].slice(0, remaining)){
+    for(const cand of [...ombreQueue]){
       try{
         if(byName.breath_search){
           const found = await mcpCall(server, "tools/call",
@@ -2164,7 +2192,10 @@ function bindSettings(){
     if(!$(sel)) continue;
     $(sel).value = S[key] ?? "";
     $(sel).oninput = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); updateStatus(); };
-    $(sel).onchange = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus(); };
+    $(sel).onchange = async e=>{ S[key]=e.target.value.trim();
+      try{ ProfileCore.ensureGatewayProfile(S, uid); }catch(_){}
+      await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus();
+      refreshProfileSelects(); renderProfileList(); };
   }
   const secrets = [["#setGatewayKey","gatewayKey"],["#setTtsKey","ttsKey"],["#setVideoKey","videoKey"],["#setEmbedKey","embedKey"]];
   for(const [sel,key] of secrets){
@@ -2194,8 +2225,9 @@ function bindSettings(){
 }
 function updateStatus(){
   if(!$("#statusText")) return;
-  $("#statusText").textContent = S.gatewayUrl
-    ? (S.model || "已连上") : "未连接";
+  const chatCfg = resolveUse("chat");
+  $("#statusText").textContent = chatCfg.url
+    ? (chatCfg.model || "已连上") : "未连接";
   if($("#keyHint")) $("#keyHint").textContent = "网关密钥：" + maskKey(S.gatewayKey);
 }
 const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视频通话</h3>
@@ -2208,7 +2240,7 @@ $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
     messages, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
     ombreLedger, ombreMirror,
-    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"",
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
@@ -2224,7 +2256,7 @@ function downloadFile(name, text, type){
 function openExportData(){
   return OC.buildOpenExport({messages, memories, diary, chunks, dreamLogs,
     persona, memState, ombreLedger, ombreMirror,
-    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"",
+    settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(x=>({...x, token:"", headers:""}))}});
 }
 $("#exportMemJsonBtn").onclick = ()=>{
@@ -2348,10 +2380,10 @@ async function addGrowth(text, kind){
   for(const old of growth.slice(80)){ memories=memories.filter(x=>x.id!==old.id); await dbDel("memories",old.id); }
 }
 async function updateGrowth(){
-  if(!S.gatewayUrl) return;
+  if(!resolveUse("growth").url) return;
   const recent=messages.filter(m=>m.text).slice(-30).map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))+"："+m.text).join("\n");
   const old=memories.filter(m=>memKind(m)==="growth").slice(0,10).map(m=>m.body).join("\n");
-  const raw=await callModelOnce("你是"+(S.nameYou||"幽")+"。只输出JSON：{\"growth\":[{\"text\":\"25-60字第一人称，只记细微变化，不改核心人设\",\"kind\":\"关系或自我\"}]}。最多2条，没有真变化就空数组。\n已有轨迹：\n"+old+"\n\n最近对话：\n"+recent);
+  const raw=await callModelOnce("你是"+(S.nameYou||"幽")+"。只输出JSON：{\"growth\":[{\"text\":\"25-60字第一人称，只记细微变化，不改核心人设\",\"kind\":\"关系或自我\"}]}。最多2条，没有真变化就空数组。\n已有轨迹：\n"+old+"\n\n最近对话：\n"+recent, "growth");
   const match=raw.match(/\{[\s\S]*\}/); const r=JSON.parse(match?match[0]:raw);
   for(const g of (r.growth||[]).slice(0,2)) await addGrowth(g.text,g.kind);
   renderPalace();
@@ -2414,7 +2446,7 @@ function setupSettingsLayout(){
   const route=title=>{
     if(/样子|外观/.test(title))return"appearance";
     if(/向量/.test(title))return"memory";
-    if(/网关|MCP/.test(title))return"api";
+    if(/网关|MCP|模型方案/.test(title))return"api";
     if(/语音|视频/.test(title))return"voice";
     if(/数据|备份/.test(title))return"data";
     return"about";
@@ -2477,13 +2509,14 @@ function setupSettingsLayout(){
         <option value="light">浅梦 · 每次 24 块</option>
         <option value="deep">深梦 · 每次 60 块</option>
       </select></label>
-    <label class="field"><span>做梦模型（留空使用聊天模型）</span>
-      <input id="setMemModel" placeholder="模型名称"></label>
+    <label class="field"><span>做梦方案</span><select id="profileUseDream"></select></label>
+    <label class="field"><span>摘要辅助方案</span><select id="profileUseSummary"></select></label>
+    <label class="field"><span>成长轨迹方案</span><select id="profileUseGrowth"></select>
+      <p class="hint">方案在「API 设置 · 模型方案」中管理。未单独选择时使用默认副模型。</p></label>
     <label class="check-field"><input id="setSummaryAux" type="checkbox"><span>摘要辅助层</span></label>
     <label class="field"><span>摘要整理触发条数</span>
       <input id="setMemEvery" type="number" min="4" max="200" step="1"></label>
     <label class="check-field"><input id="setMemAuto" type="checkbox"><span>摘要自动整理</span></label>
-    ${numField("ombreDailyLimit","每日写回上限",0,20,"自动写回 Ombre 的每日条数上限，超出部分留待次日。设为 0 时暂停发送。默认 5。")}
     ${numField("growthEveryRounds","成长轨迹更新间隔（轮）",10,500,"亦可随做梦更新。")}
     ${numField("growthEverySummaries","成长轨迹更新间隔（摘要次数）",1,50,"摘要为辅助编年层，可关闭。")}`;
   panelEls.memory.appendChild(mem);
@@ -2520,6 +2553,30 @@ function setupSettingsLayout(){
     </div>
     <div id="ombreQueueList" class="queue-list hidden"></div>`;
   panelEls.memory.appendChild(ob);
+  // 模型方案卡（API 设置）：副模型总接口，密钥仅存本机
+  const prof=document.createElement("div"); prof.className="card";
+  prof.innerHTML=`<h3 class="card-title">模型方案</h3>
+    <p class="hint">副模型在此统一管理：做梦、摘要辅助、成长轨迹、向量接口与聊天均可选择方案。密钥仅存于本机，掩码显示，不进入备份导出。</p>
+    <label class="field"><span>默认副模型</span><select id="defaultProfileSel"></select>
+      <p class="hint">做梦、摘要辅助与成长轨迹未单独选择方案时使用。</p></label>
+    <div id="profileList" class="list tight"></div>
+    <label class="field"><span>方案名称</span><input id="profName" placeholder="如 便宜副模型"></label>
+    <label class="field"><span>用途</span><select id="profKind">
+      <option value="chat">对话模型（做梦 / 摘要 / 成长 / 聊天）</option>
+      <option value="embed">向量模型（向量接口）</option></select></label>
+    <label class="field"><span>接口地址</span><input id="profUrl" placeholder="接口地址，不含 /v1"></label>
+    <label class="field"><span>密钥</span><input id="profKey" type="password" autocomplete="off" placeholder="保存后仅显示后 4 位"></label>
+    <label class="field"><span>模型</span><input id="profModel" placeholder="模型名称"></label>
+    <div class="model-fetch"><div class="model-fetch-row">
+      <button type="button" class="btn soft" id="profFetchBtn">拉取模型列表</button>
+      <select id="profFetchSel" class="hidden" aria-label="从拉到的模型里选一个"></select></div>
+      <p class="hint hidden" id="profFetchNote" role="status"></p></div>
+    <label class="field"><span>接口格式</span><select id="profFormat">
+      <option value="openai">OpenAI 兼容</option>
+      <option value="anthropic">Anthropic 原生</option></select></label>
+    <div class="row"><button class="btn soft" id="profSaveBtn">保存方案</button>
+    <button class="btn soft hidden" id="profCancelEdit">取消编辑</button></div>`;
+  panelEls.api.appendChild(prof);
   bindOmbreSettings();
   // 私藏卡（数据页，只显示条数）
   const vault=document.createElement("div"); vault.className="card";
@@ -2545,7 +2602,7 @@ function setupSettingsLayout(){
   if(ub) ub.onclick = ()=>checkForUpdate(ub);
   panelEls.about.appendChild(about);
   page.appendChild(layout); layout.append(nav,panels);
-  bindDiy(); bindMemorySettings(); renderVaultCount();
+  bindDiy(); bindMemorySettings(); renderVaultCount(); bindProfileSettings();
   const vc=$("#vaultClear"); if(vc) vc.onclick=async()=>{
     if(!confirm("删除全部私藏？此操作不可恢复。"))return;
     await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount(); toast("私藏已删除");
@@ -2560,6 +2617,133 @@ function numField(key,label,min,max,desc,step=1){
   return `<label class="field"><span>${label}</span>
     <input type="number" id="mem-${key}" min="${min}" max="${max}" step="${step}">
     <p class="hint">${desc}</p></label>`;
+}
+
+/* ---------- 模型方案管理 ---------- */
+let editingProfileId = "";
+function refreshProfileSelects(){
+  const map = {profileUseDream:"dream", profileUseSummary:"summary", profileUseGrowth:"growth",
+    profileUseEmbed:"embed", profileUseChat:"chat"};
+  for(const [id,place] of Object.entries(map)){
+    const el = $("#"+id); if(!el) continue;
+    el.innerHTML = profileOptionsHTML(place);
+    el.onchange = async ()=>{ ProfileCore.useOf(S)[place] = el.value; await saveSettings();
+      updateStatus(); renderPalaceStats(); toast(ProfileCore.PLACE_LABEL[place] + "方案已更新"); };
+  }
+  const dflt = $("#defaultProfileSel");
+  if(dflt){
+    dflt.innerHTML = `<option value="" ${!S.defaultProfileId?"selected":""}>未设置（使用主模型）</option>`
+      + (S.modelProfiles||[]).filter(p=>p.kind!=="embed")
+        .map(p=>`<option value="${esc(p.id)}" ${S.defaultProfileId===p.id?"selected":""}>${esc(p.name)}${p.model?" · "+esc(p.model):""}</option>`).join("");
+    dflt.onchange = async ()=>{ S.defaultProfileId = dflt.value; await saveSettings();
+      renderProfileList(); toast("默认副模型已更新"); };
+  }
+}
+function renderProfileList(){
+  const box = $("#profileList"); if(!box) return;
+  const list = S.modelProfiles || [];
+  if(!list.length){ box.innerHTML = `<p class="hint">暂无方案。填写下方信息保存，或先在上方网关连接中填写网关，保存后自动生成「当前网关」方案。</p>`; return; }
+  box.innerHTML = list.map(p=>`<div class="item">
+    <div class="item-main"><h4>${esc(p.name)}${S.defaultProfileId===p.id?` <span class="tag-chip">默认副模型</span>`:""}</h4>
+    <p>${p.kind==="embed"?"向量模型":"对话模型"} · ${esc(p.model||"未填模型")} · 密钥 ${esc(maskKey(p.key))}${p.source==="gateway"?" · 与网关连接同步":""}</p></div>
+    <div class="row">
+      ${p.kind!=="embed" && S.defaultProfileId!==p.id ? `<button class="btn soft" data-prof-default="${esc(p.id)}">设为默认</button>` : ""}
+      <button class="btn soft" data-prof-copy="${esc(p.id)}">复制</button>
+      <button class="btn soft" data-prof-edit="${esc(p.id)}">编辑</button>
+      <button class="btn danger" data-prof-del="${esc(p.id)}">删除</button>
+    </div></div>`).join("");
+  box.querySelectorAll("[data-prof-default]").forEach(b=>b.onclick=async()=>{
+    S.defaultProfileId = b.dataset.profDefault; await saveSettings();
+    refreshProfileSelects(); renderProfileList(); toast("默认副模型已更新"); });
+  box.querySelectorAll("[data-prof-copy]").forEach(b=>b.onclick=async()=>{
+    const c = ProfileCore.duplicateProfile(S, b.dataset.profCopy, uid);
+    if(c){ await saveSettings(); refreshProfileSelects(); renderProfileList(); toast("方案已复制：" + c.name); } });
+  box.querySelectorAll("[data-prof-edit]").forEach(b=>b.onclick=()=>{
+    const p = (S.modelProfiles||[]).find(x=>x.id===b.dataset.profEdit); if(!p) return;
+    editingProfileId = p.id;
+    $("#profName").value = p.name; $("#profKind").value = p.kind;
+    $("#profUrl").value = p.url; $("#profModel").value = p.model; $("#profFormat").value = p.format;
+    $("#profKey").value = ""; $("#profKey").placeholder = maskKey(p.key) + "（留空保持不变）";
+    $("#profSaveBtn").textContent = "保存修改";
+    $("#profCancelEdit").classList.remove("hidden");
+    $("#profName").scrollIntoView({behavior:"smooth", block:"center"});
+  });
+  box.querySelectorAll("[data-prof-del]").forEach(b=>b.onclick=async()=>{
+    const p = (S.modelProfiles||[]).find(x=>x.id===b.dataset.profDel); if(!p) return;
+    const used = ProfileCore.PLACES.filter(k=>ProfileCore.useOf(S)[k]===p.id)
+      .map(k=>ProfileCore.PLACE_LABEL[k]);
+    const warn = used.length ? `\n「${used.join("、")}」正在使用该方案，删除后回退默认副模型或主模型。` : "";
+    if(S.defaultProfileId===p.id) var warn2 = "\n该方案为默认副模型，删除后辅助调用回退主模型。";
+    if(!confirm(`删除方案「${p.name}」？${warn}${warn2||""}`)) return;
+    ProfileCore.deleteProfile(S, p.id);
+    if(editingProfileId===p.id) cancelProfileEdit();
+    await saveSettings(); refreshProfileSelects(); renderProfileList(); updateStatus();
+    toast("方案已删除，相关用途已回退");
+  });
+}
+function cancelProfileEdit(){
+  editingProfileId = "";
+  for(const id of ["profName","profUrl","profKey","profModel"]) { const el=$("#"+id); if(el) el.value=""; }
+  const k=$("#profKey"); if(k) k.placeholder = "保存后仅显示后 4 位";
+  const sb=$("#profSaveBtn"); if(sb) sb.textContent = "保存方案";
+  const cb=$("#profCancelEdit"); if(cb) cb.classList.add("hidden");
+}
+function bindProfileSettings(){
+  refreshProfileSelects(); renderProfileList();
+  const save = $("#profSaveBtn"); if(!save) return;
+  $("#profCancelEdit").onclick = cancelProfileEdit;
+  save.onclick = async ()=>{
+    const name = $("#profName").value.trim();
+    const url = $("#profUrl").value.trim();
+    if(!name){ toast("请填写方案名称"); return; }
+    if(!url){ toast("请填写接口地址"); return; }
+    const dup = (S.modelProfiles||[]).find(p=>p.name===name && p.id!==editingProfileId);
+    if(dup){ toast("已有同名方案，请换一个名称"); return; }
+    const typedKey = $("#profKey").value.trim();
+    if(editingProfileId){
+      const p = (S.modelProfiles||[]).find(x=>x.id===editingProfileId);
+      if(!p){ cancelProfileEdit(); return; }
+      Object.assign(p, {name, kind:$("#profKind").value, url,
+        model:$("#profModel").value.trim(), format:$("#profFormat").value});
+      if(typedKey) p.key = typedKey;
+      if(p.source==="gateway"){ // 与网关连接同步：编辑结果写回网关字段
+        S.gatewayUrl = p.url; S.model = p.model; S.format = p.format;
+        if(typedKey) S.gatewayKey = typedKey;
+        bindSettings();
+      }
+      toast("方案已保存：" + name);
+    }else{
+      const p = ProfileCore.normProfile({id:uid(), name, kind:$("#profKind").value, url,
+        key:typedKey, model:$("#profModel").value.trim(), format:$("#profFormat").value}, uid);
+      S.modelProfiles = [...(S.modelProfiles||[]), p];
+      toast("方案已保存：" + name);
+    }
+    cancelProfileEdit();
+    await saveSettings(); await flushSettings();
+    refreshProfileSelects(); renderProfileList(); updateStatus();
+  };
+  const fetchBtn = $("#profFetchBtn"), fetchSel = $("#profFetchSel"), fetchNote = $("#profFetchNote");
+  fetchSel.onchange = ()=>{ if(fetchSel.value){ $("#profModel").value = fetchSel.value;
+    fetchNote.textContent = "已选择：" + fetchSel.value; fetchNote.classList.remove("hidden"); } };
+  fetchBtn.onclick = async ()=>{
+    const base = $("#profUrl").value.trim();
+    if(!base){ fetchNote.textContent = "请先填写接口地址。"; fetchNote.classList.remove("hidden"); return; }
+    let key = $("#profKey").value.trim();
+    if(!key && editingProfileId){
+      const p = (S.modelProfiles||[]).find(x=>x.id===editingProfileId);
+      if(p) key = p.key || "";
+    }
+    fetchBtn.disabled = true; const old = fetchBtn.textContent; fetchBtn.textContent = "拉取中…";
+    try{
+      const ids = await fetchModelList(base, key, $("#profFormat").value);
+      fetchSel.innerHTML = `<option value="">选择模型（共 ${ids.length} 个）</option>`
+        + ids.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join("");
+      fetchSel.classList.remove("hidden");
+      fetchNote.textContent = "已拉取 " + ids.length + " 个模型，可点选或手动填写。";
+    }catch(e){ fetchNote.textContent = e.message || "拉取失败，可手动填写模型名称。"; }
+    fetchNote.classList.remove("hidden");
+    fetchBtn.disabled = false; fetchBtn.textContent = old;
+  };
 }
 function bindOmbreSettings(){
   const url=$("#ombreUrl"), token=$("#ombreToken");
@@ -2647,13 +2831,12 @@ function bindDiy(){
 function bindMemorySettings(){
   const map={chunkLimit:"chunkLimit",topK2:"topK",cooldownHours:"cooldownHours",
     salienceThreshold:"salienceThreshold",dreamTriggerChunks:"dreamTriggerChunks",
-    ombreDailyLimit:"ombreDailyLimit",
     growthEveryRounds:"growthEveryRounds",growthEverySummaries:"growthEverySummaries"};
   for(const [id,key] of Object.entries(map)){
     const el=$("#mem-"+id); if(!el)continue; el.value=S[key] == null ? 5 : S[key];
     el.oninput=async()=>{ const n=Number(el.value); if(el.value===""||!Number.isFinite(n)) return;
       S[key]= key==="topK" ? Math.min(12, Math.max(0, Math.round(n)))
-        : key==="ombreDailyLimit" ? Math.min(20, Math.max(0, Math.round(n))) : n;
+        : n;
       el.value=S[key]; await saveSettings(); renderOmbreStatus();
       };
   }
@@ -2663,8 +2846,6 @@ function bindMemorySettings(){
     da.onchange=async()=>{S.dreamAuto=da.checked;await saveSettings();}; }
   const dd=$("#setDreamDepth"); if(dd){ dd.value=S.dreamDepth||"light";
     dd.onchange=async()=>{S.dreamDepth=dd.value;await saveSettings();}; }
-  const mm=$("#setMemModel"); if(mm){ mm.value=S.memModel||"";
-    mm.oninput=async()=>{S.memModel=mm.value.trim();await saveSettings();}; }
   const sa=$("#setSummaryAux"); if(sa){ sa.checked=S.summaryAux!==false;
     sa.onchange=async()=>{S.summaryAux=sa.checked;await saveSettings();}; }
   const me=$("#setMemEvery"); if(me){ me.value=S.memEvery||20;
@@ -2877,7 +3058,6 @@ function setupModelFetchers(){
   // 每个模型框：去哪拉（地址框/钥匙框/已存钥匙/格式）
   const confs = [
     {model:"#setModel",     url:"#setGatewayUrl", key:"#setGatewayKey", saved:()=>S.gatewayKey, format:()=>($("#setFormat")||{}).value || S.format},
-    {model:"#setMemModel",  url:"#setGatewayUrl", key:"#setGatewayKey", saved:()=>S.gatewayKey, format:()=>($("#setFormat")||{}).value || S.format},
     {model:"#setEmbedModel",url:"#setEmbedUrl",   key:"#setEmbedKey",   saved:()=>S.embedKey,   format:()=>"openai"},
     {model:"#setTtsModel",  url:"#setTtsUrl",     key:"#setTtsKey",     saved:()=>S.ttsKey,     format:()=>"openai"},
     {model:"#setVideoModel",url:"#setVideoUrl",   key:"#setVideoKey",   saved:()=>S.videoKey,   format:()=>"openai"}
@@ -3102,6 +3282,45 @@ else if(k==="召回数量"||k==="每轮想起几块"){ S.topK = Math.min(12, Mat
 else throw new Error("这个设置项他不能改（钥匙类永远不能）");
 await saveSettings(); updateStatus();
 return {title:you+"改了设置", detail:k+" → "+v, line:you+"把"+k+"改成了"+v+"。"};
+}
+case "切换方案": {
+const placeMap = {"做梦":"dream","摘要":"summary","摘要辅助":"summary","成长":"growth","成长轨迹":"growth",
+  "向量":"embed","向量接口":"embed","聊天":"chat"};
+const target = String(a[1]||"").trim();
+if(a[0]==="默认副模型" || a[0]==="默认"){
+  if(target==="主模型" || target==="无" || target==="默认"){
+    S.defaultProfileId = "";
+    await saveSettings(); refreshProfileSelects(); renderProfileList();
+    return {title:you+"改了默认副模型", detail:"回退主模型", line:you+"把默认副模型改回了主模型。"};
+  }
+  const p = ProfileCore.findByName(S, target);
+  if(!p) throw new Error("没有叫「"+target+"」的方案（现有："+((S.modelProfiles||[]).map(x=>x.name).join("、")||"无")+"）");
+  if(p.kind==="embed") throw new Error("「"+p.name+"」是向量方案，不能作默认副模型");
+  S.defaultProfileId = p.id;
+  await saveSettings(); refreshProfileSelects(); renderProfileList();
+  return {title:you+"改了默认副模型", detail:p.name, line:you+"把默认副模型换成了「"+p.name+"」。"};
+}
+const place = placeMap[a[0]];
+if(!place) throw new Error("用途不认识（可切换：做梦/摘要辅助/成长轨迹/向量接口/聊天/默认副模型）");
+const label = ProfileCore.PLACE_LABEL[place];
+if(target==="主模型"){
+  if(place==="chat" || place==="embed") ProfileCore.useOf(S)[place] = "";
+  else ProfileCore.useOf(S)[place] = "__main__";
+  await saveSettings(); refreshProfileSelects(); updateStatus();
+  return {title:you+"切换了"+label+"方案", detail:"主模型", line:you+"把"+label+"改回了主模型。"};
+}
+if(target==="默认" || target==="默认副模型"){
+  ProfileCore.useOf(S)[place] = "";
+  await saveSettings(); refreshProfileSelects(); updateStatus();
+  return {title:you+"切换了"+label+"方案", detail:"默认", line:you+"把"+label+"改回了默认方案。"};
+}
+const p = ProfileCore.findByName(S, target);
+if(!p) throw new Error("没有叫「"+target+"」的方案（现有："+((S.modelProfiles||[]).map(x=>x.name).join("、")||"无")+"）");
+if(place==="embed" && p.kind!=="embed") throw new Error("「"+p.name+"」不是向量方案，向量接口只能选向量方案");
+if(place!=="embed" && p.kind==="embed") throw new Error("「"+p.name+"」是向量方案，不能用于"+label);
+ProfileCore.useOf(S)[place] = p.id;
+await saveSettings(); refreshProfileSelects(); updateStatus(); renderPalaceStats();
+return {title:you+"切换了"+label+"方案", detail:p.name, line:you+"把"+label+"换成了「"+p.name+"」方案。"};
 }
 }
 throw new Error("未知动作");

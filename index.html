@@ -264,6 +264,10 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <label class="field"><span>向量模型</span>
         <input id="setEmbedModel" placeholder="如 BAAI/bge-m3">
       </label>
+      <label class="field"><span>向量方案</span>
+        <select id="profileUseEmbed"></select>
+        <p class="hint">选择「模型方案」中的向量方案后，地址、密钥与模型以方案为准；维度仍在此处设置。</p>
+      </label>
       <label class="field"><span>向量维度</span>
         <input id="setEmbedDims" type="number" min="64" max="8192" step="1">
       </label>
@@ -279,6 +283,10 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <p class="hint" id="keyHint"></p>
       <label class="field"><span>模型</span>
         <input id="setModel" placeholder="如 claude-opus-4-6-thinking">
+      </label>
+      <label class="field"><span>聊天方案（可选）</span>
+        <select id="profileUseChat"></select>
+        <p class="hint">不选时使用上方网关设置；选择方案后，聊天改用该方案的地址、密钥与模型。</p>
       </label>
       <label class="field"><span>接口格式</span>
         <select id="setFormat">
@@ -428,6 +436,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
 <script src="ombre-core.js"></script>
 <script src="chat-core.js"></script>
 <script src="action-core.js"></script>
+<script src="profile-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

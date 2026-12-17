@@ -230,10 +230,6 @@ function countSentToday(ledger, now) {
   const today = localDayKey(now || Date.now());
   return (ledger || []).filter(r => r.status === "sent" && localDayKey(r.ts) === today).length;
 }
-function dailyRemaining(limit, ledger, now) {
-  const cap = limit == null ? 5 : Math.max(0, Math.round(Number(limit) || 0));
-  return Math.max(0, cap - countSentToday(ledger, now));
-}
 
 /* ---------- Ombre 备份解析（镜像只读） ---------- */
 function parseFrontmatter(raw) {
@@ -418,7 +414,7 @@ const api = {
   KIND_LABEL, KIND_REASON, makeCandidate, explicitCandidate, emotionScore, emotionHits,
   emotionCandidate, cardCandidate, diaryCandidate, ledgerStatus,
   localDayKey, mergeCandidates, shouldMerge, mergeQueueCandidates,
-  countSentToday, dailyRemaining,
+  countSentToday,
   parseFrontmatter, parseTags, parseOmbreText, stripSecrets, buildOpenExport,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
