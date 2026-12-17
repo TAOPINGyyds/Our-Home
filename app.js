@@ -11,8 +11,14 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove(
 
 /* ---------- IndexedDB ---------- */
 let db;
+let dbOk = false;
 function openDB(){ return new Promise((res, rej)=>{
+  let settled = false;
+  const done = (fn,v)=>{ if(!settled){ settled=true; fn(v); } };
+  // 另一个窗口/旧版应用占着数据库升级时 open 会一直挂起——超时报错，绝不拖死启动
+  setTimeout(()=>done(rej, new Error("本地数据库打开超时（可能被另一个窗口占着）")), 3500);
   const r = indexedDB.open("you-home", 5);
+  r.onblocked = ()=>done(rej, new Error("本地数据库被另一个窗口占着，关掉其他窗口再刷新"));
   r.onupgradeneeded = () => { const d=r.result;
     if(!d.objectStoreNames.contains("messages")) d.createObjectStore("messages",{keyPath:"id"});
     if(!d.objectStoreNames.contains("memories")) d.createObjectStore("memories",{keyPath:"id"});
@@ -27,8 +33,10 @@ function openDB(){ return new Promise((res, rej)=>{
     if(!d.objectStoreNames.contains("activity")) d.createObjectStore("activity",{keyPath:"id"});
     if(!d.objectStoreNames.contains("reminders")) d.createObjectStore("reminders",{keyPath:"id"});
   };
-  r.onsuccess = ()=>{ db=r.result; res(); };
-  r.onerror = ()=>rej(r.error);
+  r.onsuccess = ()=>{ db=r.result; dbOk=true;
+    db.onversionchange = ()=>{ try{ db.close(); }catch(_){} dbOk=false; };
+    done(res); };
+  r.onerror = ()=>done(rej, r.error);
 });}
 function tx(store, mode, fn){ return new Promise((res, rej)=>{
   const t = db.transaction(store, mode), s = t.objectStore(store);
@@ -63,23 +71,38 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
   showTokens:false, ombreConnType:"httpStream", ombreTools:[] };
 let S = {...DEFAULTS};
+let settingsLoaded = false;
+function readLocalSettings(){
+  try{ const v = JSON.parse(localStorage.getItem("you-home-settings") || "{}");
+    return v && typeof v==="object" ? v : {}; }catch(_){ return {}; }
+}
 async function loadSettings(){
+  const fromLocal = readLocalSettings();
+  // 先用本地副本把界面填上，数据库慢/挂了也不白屏
+  S = ChatCore.mergeSettings(DEFAULTS, fromLocal, {});
   let fromDb = {};
-  try{ fromDb = await kvGet("settings", {}); }catch(_){}
-  let fromLocal = {};
-  try{ fromLocal = JSON.parse(localStorage.getItem("you-home-settings") || "{}"); }catch(_){}
-  // 两份取并集，IndexedDB 为准；哪份丢了另一份还能救回来
-  S = {...DEFAULTS, ...fromLocal, ...fromDb};
+  if(dbOk){
+    try{ fromDb = await Promise.race([kvGet("settings", {}),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")), 2500))]) || {}; }
+    catch(_){ fromDb = {}; }
+  }
+  // 两份合并：空值绝不覆盖非空，较新的一份优先（见 chat-core.mergeSettings）
+  S = ChatCore.mergeSettings(DEFAULTS, fromLocal, fromDb);
+  if(!Array.isArray(S.mcpServers)) S.mcpServers = [];
+  if(!Array.isArray(S.ombreTools)) S.ombreTools = [];
   // 旧版“做梦写回 MCP”迁移到 Ombre 联动：地址/令牌从第一个 MCP 服务器借，开关保持原样
-  if(!S.ombreUrl && S.mcpServers && S.mcpServers[0]){
+  if(!S.ombreUrl && S.mcpServers[0]){
     S.ombreUrl = S.mcpServers[0].url || "";
     if(!S.ombreToken) S.ombreToken = S.mcpServers[0].token || "";
     if(S.writebackMcp) S.ombreAuto = true;
   }
+  settingsLoaded = true;
 }
 let settingsSaveTimer = null, settingsDirty = false;
 function saveSettingsLocal(){ try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){} }
 async function saveSettings(){
+  if(!settingsLoaded) return; // 没加载完绝不写回，防止空默认覆盖真数据
+  S._savedAt = Date.now();
   settingsDirty = true; saveSettingsLocal();
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = setTimeout(()=>flushSettings(), 350);
@@ -88,6 +111,7 @@ async function flushSettings(){
   clearTimeout(settingsSaveTimer); settingsSaveTimer = null;
   if(!settingsDirty) return;
   saveSettingsLocal();
+  if(!dbOk){ settingsDirty = false; return; }
   try{ await kvSet("settings", S); settingsDirty = false; }catch(_){ /* 本地副本已存，下次再试 */ }
 }
 /* 切后台/关页面前把没存完的设置落盘，回来不丢 */
@@ -245,11 +269,26 @@ document.addEventListener("contextmenu", e=>{
 /* ---------- 聊天 ---------- */
 let messages = [], pendingAttach = [], sending = false;
 async function loadMessages(){
-  messages = (await dbAll("messages")).sort((a,b)=>a.ts-b.ts);
+  let rows;
+  try{ rows = await dbAll("messages"); }
+  catch(e){
+    // 读失败不等于没记录：绝不种新对话覆盖，显示错误等重试
+    const box = $("#msgList");
+    if(box) box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>
+      <p class="action-note system-line">聊天记录没读出来（${esc(e && e.message || "本地数据库异常")}）。记录多半还在，只是这次没打开。关掉其他窗口，点下面重试。</p>
+      <div class="row" style="justify-content:center"><button class="btn soft" onclick="location.reload()">重新打开</button></div>`;
+    throw e;
+  }
+  messages = (rows||[]).filter(m=>m && m.id).sort((a,b)=>(a.ts||0)-(b.ts||0));
+  try{
+    const known = Number(localStorage.getItem("you-home-msg-count")||0);
+    if(messages.length) localStorage.setItem("you-home-msg-count", String(messages.length));
+    else if(known > 1) console.warn("本地标记曾有", known, "条消息，本次读到 0 条，未覆盖写入");
+  }catch(_){}
   if(!messages.length){
     const hello = {id:uid(), role:"you", ts:Date.now(),
       text:"七道，我在。"};
-    messages=[hello]; await dbPut("messages", hello);
+    messages=[hello]; try{ await dbPut("messages", hello); }catch(_){}
   }
   renderMessages();
 }
@@ -1999,12 +2038,14 @@ function bindSettings(){
     ["#setNameYou","nameYou"],["#setNameMe","nameMe"],["#setFontScale","fontScale"],
     ["#setMemModel","memModel"],["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"],["#setDreamDepth","dreamDepth"]];
   for(const [sel,key] of map){
+    if(!$(sel)) continue;
     $(sel).value = S[key] ?? "";
     $(sel).oninput = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); updateStatus(); };
     $(sel).onchange = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus(); };
   }
   const secrets = [["#setGatewayKey","gatewayKey"],["#setTtsKey","ttsKey"],["#setVideoKey","videoKey"],["#setEmbedKey","embedKey"]];
   for(const [sel,key] of secrets){
+    if(!$(sel)) continue;
     $(sel).value = "";
     $(sel).placeholder = maskKey(S[key]) + "（填新的会覆盖）";
     $(sel).oninput = async e=>{ if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); } };
@@ -2013,39 +2054,40 @@ function bindSettings(){
       e.target.value=""; e.target.placeholder = maskKey(S[key]) + "（填新的会覆盖）"; updateStatus();
     };
   }
-  $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
-  $("#setMemEvery").value = S.memEvery || 20;
-  $("#setMemEvery").oninput = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
-  $("#setMemAuto").checked = !!S.memAuto;
-  $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
-  $("#setTopK").value = S.topK==null? 6: S.topK;
-  $("#setTopK").oninput = async e=>{ const n = Number(e.target.value);
+  if($("#keyHint")) $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
+  if($("#setMemEvery")) $("#setMemEvery").value = S.memEvery || 20;
+  if($("#setMemEvery")) $("#setMemEvery").oninput = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
+  if($("#setMemAuto")) $("#setMemAuto").checked = !!S.memAuto;
+  if($("#setMemAuto")) $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
+  if($("#setTopK")) $("#setTopK").value = S.topK==null? 6: S.topK;
+  if($("#setTopK")) $("#setTopK").oninput = async e=>{ const n = Number(e.target.value);
     S.topK = e.target.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)));
     e.target.value = S.topK; await saveSettings(); };
-  $("#setEmbedDims").value = S.embedDims || 1024;
-  $("#setEmbedDims").oninput = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
-  $("#setDreamAuto").checked = S.dreamAuto !== false;
-  $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
-  $("#setSummaryAux").checked = S.summaryAux !== false;
-  $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
-  $("#avatarYouPreview").onclick = ()=>$("#avatarYouInput").click();
-  $("#avatarMePreview").onclick = ()=>$("#avatarMeInput").click();
-  $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
-  $("#avatarMeInput").onchange = e=>setAvatar("me", e.target.files[0]);
-  $("#avatarYouReset").onclick = async ()=>{ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); };
-  $("#avatarMeReset").onclick = async ()=>{ S.avatarMe=""; await saveSettings(); renderAvatars(); renderMessages(); };
+  if($("#setEmbedDims")) $("#setEmbedDims").value = S.embedDims || 1024;
+  if($("#setEmbedDims")) $("#setEmbedDims").oninput = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
+  if($("#setDreamAuto")) $("#setDreamAuto").checked = S.dreamAuto !== false;
+  if($("#setDreamAuto")) $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
+  if($("#setSummaryAux")) $("#setSummaryAux").checked = S.summaryAux !== false;
+  if($("#setSummaryAux")) $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
+  if($("#avatarYouPreview")) $("#avatarYouPreview").onclick = ()=>{ const i=$("#avatarYouInput"); if(i) i.click(); };
+  if($("#avatarMePreview")) $("#avatarMePreview").onclick = ()=>{ const i=$("#avatarMeInput"); if(i) i.click(); };
+  if($("#avatarYouInput")) $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
+  if($("#avatarMeInput")) $("#avatarMeInput").onchange = e=>setAvatar("me", e.target.files[0]);
+  if($("#avatarYouReset")) $("#avatarYouReset").onclick = async ()=>{ S.avatarYou=""; await saveSettings(); renderAvatars(); renderMessages(); };
+  if($("#avatarMeReset")) $("#avatarMeReset").onclick = async ()=>{ S.avatarMe=""; await saveSettings(); renderAvatars(); renderMessages(); };
   renderAvatars();
-  $("#ttsExternal").style.display = S.ttsMode==="external" ? "" : "none";
-  $("#setTtsMode").addEventListener("change", e=>{
-    $("#ttsExternal").style.display = e.target.value==="external" ? "" : "none";
+  if($("#ttsExternal")) $("#ttsExternal").style.display = S.ttsMode==="external" ? "" : "none";
+  if($("#setTtsMode")) $("#setTtsMode").addEventListener("change", e=>{
+    if($("#ttsExternal")) $("#ttsExternal").style.display = e.target.value==="external" ? "" : "none";
   });
 }
 function updateStatus(){
+  if(!$("#statusText")) return;
   $("#statusText").textContent = S.gatewayUrl
     ? (S.model || "已连上") : "未连接";
-  $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
+  if($("#keyHint")) $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
 }
-$("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
+const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视频通话</h3>
   <p class="full">第一版还没做视频通话，这里先占个位置，不假装能用。</p>
   <p class="full">以后接的时候有两条路：一是浏览器自带的 WebRTC（免费、点对点，需要一个小小的牵线服务）；二是接第三方视频服务（省事，但要花钱）。等你们想好了再选。</p>
   <p class="full">现在能用的：聊天里点「＋」发视频，幽能看到你发的视频文件；视频生成接口的配置位置在设置里留好了。</p>`);
@@ -3027,9 +3069,11 @@ const sc=$("#drawerScrim"); sc.classList.remove("show");
 setTimeout(()=>sc.classList.add("hidden"), 240);
 }
 function setupDrawer(){
+if(!$("#drawerBtn") || !$("#drawer")) return;
+$("#drawerBtn").dataset.bound = "1";
 $("#drawerBtn").onclick = ()=>{ buzz(); openDrawer(); };
-$("#drawerScrim").onclick = closeDrawer;
-$("#drawerProfile").onclick = ()=>{ buzz(); closeDrawer(); openProfileCard(); };
+if($("#drawerScrim")) $("#drawerScrim").onclick = closeDrawer;
+if($("#drawerProfile")) $("#drawerProfile").onclick = ()=>{ buzz(); closeDrawer(); openProfileCard(); };
 $$("#drawer .drawer-nav button[data-page]").forEach(b=>b.onclick=()=>{
 buzz(); closeDrawer(); goPage(b.dataset.page);
 });
@@ -3088,21 +3132,66 @@ $("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Num
 
 
 /* ---------- 启动 ---------- */
+/* 每一步独立容错：一个模块挂了不拖死全站；数据加载失败绝不写回空默认。 */
+async function bootStep(name, fn, errors){
+  try{ await fn(); }catch(e){ errors.push(name); console.warn("启动步骤失败:", name, e); }
+}
 (async ()=>{
-  await openDB(); await loadSettings();
-  applyTheme(); bindSettings(); setupSettingsLayout(); setupProactiveCard(); setupModelFetchers(); bindLinkage(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
-  await loadMemState(); await loadChunks(); await loadOmbre();
-  await loadActivity(); await loadReminders();
-  await loadMessages(); await loadMemories(); await loadDiary();
-  setupDrawer(); setupActivity(); setupMcpDraft(); watchKeyboard(); restoreDraft(); syncComposer();
-  renderPalace(); renderOmbreStatus(); updateStorageStatus();
-  restoreUiState();
+  const errors = [];
+  // 骨架屏兜底：6 秒还没加载出消息就换成大白话错误+重试，不无限转
+  const skelTimer = setTimeout(()=>{
+    const box = $("#msgList");
+    if(box && box.querySelector(".skeleton")){
+      box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>
+        <p class="action-note system-line">加载有点久，记录多半还在，只是这次没打开。关掉其他窗口再试。</p>
+        <div class="row" style="justify-content:center"><button class="btn soft" onclick="location.reload()">重新打开</button></div>`;
+    }
+  }, 6000);
+  await bootStep("打开本地数据库", openDB, errors);
+  await bootStep("读取设置", loadSettings, errors);
+  if(!settingsLoaded){ // 设置读取也失败时用本地副本兜底，仍不写回
+    S = ChatCore.mergeSettings(DEFAULTS, readLocalSettings(), {}); settingsLoaded = true;
+  }
+  await bootStep("主题", ()=>applyTheme(), errors);
+  await bootStep("设置绑定", ()=>bindSettings(), errors);
+  await bootStep("设置分类", ()=>setupSettingsLayout(), errors);
+  await bootStep("侧边栏", ()=>setupDrawer(), errors);
+  await bootStep("动向版块", ()=>setupActivity(), errors);
+  await bootStep("主动消息卡", ()=>setupProactiveCard(), errors);
+  await bootStep("模型拉取", ()=>setupModelFetchers(), errors);
+  await bootStep("页面联动", ()=>bindLinkage(), errors);
+  await bootStep("状态显示", ()=>{ renderReplyStyleBtn(); updateStatus(); renderMcpServers(); }, errors);
+  await bootStep("记忆状态", loadMemState, errors);
+  await bootStep("记忆碎片", loadChunks, errors);
+  await bootStep("Ombre 联动", loadOmbre, errors);
+  await bootStep("动向记录", loadActivity, errors);
+  await bootStep("提醒", loadReminders, errors);
+  await bootStep("聊天记录", loadMessages, errors);
+  clearTimeout(skelTimer);
+  await bootStep("长期记忆", loadMemories, errors);
+  await bootStep("日记", loadDiary, errors);
+  await bootStep("MCP 草稿", ()=>setupMcpDraft(), errors);
+  await bootStep("键盘适配", ()=>watchKeyboard(), errors);
+  await bootStep("恢复草稿", ()=>restoreDraft(), errors);
+  await bootStep("输入框", ()=>syncComposer(), errors);
+  await bootStep("记忆页", ()=>{ renderPalace(); renderOmbreStatus(); updateStorageStatus(); }, errors);
+  await bootStep("恢复上次位置", ()=>restoreUiState(), errors);
+  // 启动自检：关键绑定缺失就补绑
+  await bootStep("启动自检", ()=>{
+    const db2 = $("#drawerBtn");
+    if(db2 && !db2.dataset.bound) setupDrawer();
+    const page = $("#page-settings");
+    if(page && !page.querySelector(".settings-nav")){ page.dataset.layoutDone=""; setupSettingsLayout(); }
+    if(!$("#msgList .skeleton")) return;
+    renderMessages();
+  }, errors);
   const sp=$("#splash");
   if(sp){ if(document.documentElement.classList.contains("no-splash")) sp.remove();
     else { sp.addEventListener("click",()=>sp.remove()); setTimeout(()=>sp.remove(), 1100); } }
-  checkReminders(); setInterval(checkReminders, 60000);
+  if(errors.length) toast("有几处没加载好（"+errors.join("、")+"），记录没动，刷新一次试试");
+  try{ checkReminders(); setInterval(checkReminders, 60000); }catch(_){}
   ingestNewMessages(false).catch(()=>{});
-  if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
-  refreshMcpToolsInBackground();
-  setupServiceWorker();
+  if(S.ombreAuto && typeof ombreQueue!=="undefined" && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
+  try{ refreshMcpToolsInBackground(); }catch(_){}
+  try{ setupServiceWorker(); }catch(_){}
 })();

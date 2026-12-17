@@ -313,7 +313,29 @@ function parseAppearanceAction(item, value) {
   return r ? { ...r, label: k + " → " + v } : null;
 }
 
-const api = {splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+
+/* ---------- 设置双份合并（IndexedDB + localStorage） ----------
+   铁律：空值绝不覆盖非空；两份都有时间戳时较新的优先；
+   加载失败回退的空默认永远盖不掉真数据。false/0 是有效值，不算空。 */
+function isEmptySetting(v){
+  return v==null || v==="" || (Array.isArray(v) && v.length===0);
+}
+function mergeSettings(defaults, local, db){
+  const a = local && typeof local==="object" ? local : {};
+  const b = db && typeof db==="object" ? db : {};
+  const ta = Number(a._savedAt)||0, tb = Number(b._savedAt)||0;
+  const older = ta>tb ? b : a, newer = ta>tb ? a : b;
+  const out = {...(defaults||{})};
+  for(const src of [older, newer]){
+    for(const [k,v] of Object.entries(src)){
+      if(isEmptySetting(v) && !isEmptySetting(out[k])) continue;
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const api = {mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
