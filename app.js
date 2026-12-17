@@ -59,7 +59,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   ombreUrl:"", ombreToken:"", ombreHeaders:"", ombreAuto:false,
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
-  showTokens:false, ombreConnType:"httpStream", ombreHeaders:"" };
+  showTokens:false, ombreConnType:"httpStream", ombreTools:[] };
 let S = {...DEFAULTS};
 async function loadSettings(){
   let fromDb = {};
@@ -304,7 +304,7 @@ function renderMessages(){
   const box = $("#msgList");
   const fresh = seenMsgIds ? new Set(messages.filter(m=>!seenMsgIds.has(m.id)).map(m=>m.id)) : new Set();
   seenMsgIds = new Set(messages.map(m=>m.id));
-  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=>`
+  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=> m.role==="system" ? `<p class="action-note system-line">${esc(m.text)}</p>` : `
     <div class="msg ${m.role==="me"?"me":"you"}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
       <button class="avatar serif tap" data-who="${m.role==="me"?"me":"you"}" aria-label="${m.role==="me"?"你的样子设置":"幽的资料卡"}">${avatarHTML(m.role==="me"?"me":"you")}</button>
       <div class="msg-main">
@@ -580,7 +580,7 @@ async function sendUser(text, media){
 function historyForApi(recall, beforeIdx){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
   const hist = scope.slice(-40).map(m=>({
-    role: m.role==="me" ? "user" : "assistant",
+    role: m.role==="you" ? "assistant" : "user",
     content: m.text || (m.media ? "[发了附件]" : "") }))
     .filter(m=>m.content);
   const blocks = [];
@@ -590,7 +590,7 @@ function historyForApi(recall, beforeIdx){
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(recall && recall.injection) blocks.push(recall.injection);
-  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}));
+  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt()));
   blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
   if(blocks.length)
     return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
@@ -601,6 +601,7 @@ function historyForApi(recall, beforeIdx){
    上下文只取这条之前的对话；失败则旧版原样保留。 */
 async function replyFromYou(opts){
   if(sending) return; sending = true; syncComposer();
+  const toolDepth = (opts && opts.toolDepth) || 0;
   const target = (opts && opts.target) || null;
   const beforeIdx = target ? messages.indexOf(target) : messages.length;
   const draft = target || {id:uid(), role:"you", text:"", ts:Date.now()};
@@ -671,8 +672,16 @@ async function replyFromYou(opts){
   }
   draft.streaming = false;
   await dbPut("messages", draft); renderMessages();
-  if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; executeActions(acts, draft).catch(()=>{}); } else delete draft._pendingActions;
+  let toolFeedback = [];
+  if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; try{ toolFeedback = await executeActions(acts, draft); }catch(_){} } else delete draft._pendingActions;
   sending = false; syncComposer();
+  if(toolFeedback.length && toolDepth < 2 && !target){
+    const sys = {id:uid(), role:"system", ts:Date.now(),
+      text:"【工具结果】" + toolFeedback.join("\n") + "\n基于上面的结果自然地接着说；如果刚才参数写错了，改对再调用一次。不要复述这段系统文字。"};
+    messages.push(sys); await dbPut("messages", sys); renderMessages();
+    await replyFromYou({toolDepth: toolDepth + 1});
+    return;
+  }
   renderPalaceStats();
   if(target){
     if(!failed) handleVersionMemory(draft).then(()=>maybeAutoDream()).catch(()=>{});
@@ -876,7 +885,7 @@ chunks = (await dbAll("chunks")).sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
 dreamLogs = (await dbAll("dreamLogs")).sort((a,b)=>b.ts-a.ts);
 }
 const embedConfigured = () =>!!(S.embedUrl && S.embedKey && S.embedModel);
-function pendingMessages(){ return messages.filter(m=>m.ts > (memState.cursorTs||0) && m.text);}
+function pendingMessages(){ return messages.filter(m=>m.role!=="system" && m.ts > (memState.cursorTs||0) && m.text);}
 function unconsolidatedChunks(){ return chunks.filter(c=>!c.consolidated);}
 
 /* ----- embedding 接口：批量32、超时、重试、归一化 ----- */
@@ -1578,6 +1587,48 @@ async function mcpSession(server){
       body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
   }catch(_){}
 }
+/* 工具清单缓存：连上后存下来，每轮注入聊天，幽才看得见工具名。
+   只存工具名/说明/参数表，不存令牌。 */
+function slimTools(tools){
+  return (tools||[]).map(t=>({name:t.name, description:String(t.description||"").slice(0,200),
+    inputSchema:t.inputSchema||{}}));
+}
+async function cacheMcpTools(server, tools){
+  const slim = slimTools(tools);
+  const entry = (S.mcpServers||[]).find(x=>x.name===server.name && x.url===server.url);
+  if(entry) entry.tools = slim;
+  if(server.name==="Ombre" && S.ombreUrl && server.url===S.ombreUrl.trim()) S.ombreTools = slim;
+  await saveSettings();
+  return slim;
+}
+async function fetchMcpTools(server){
+  await mcpSession(server);
+  const r = await mcpCall(server, "tools/list", {});
+  return cacheMcpTools(server, (r && r.tools) || []);
+}
+function allMcpForPrompt(){
+  const out = (S.mcpServers||[]).filter(x=>x.tools && x.tools.length)
+    .map(x=>({name:x.name, tools:x.tools}));
+  if(S.ombreUrl && S.ombreTools && S.ombreTools.length
+     && !out.some(x=>x.name==="Ombre"))
+    out.push({name:"Ombre", tools:S.ombreTools});
+  return out;
+}
+function findMcpServer(name){
+  const byName = (S.mcpServers||[]).find(x=>x.name===name);
+  if(byName) return byName;
+  if(/ombre/i.test(name||"") && S.ombreUrl) return ombreServer();
+  return null;
+}
+/* 没缓存就后台拉一次，拉不到静默（设置里测试连接会说清原因） */
+function refreshMcpToolsInBackground(){
+  for(const srv of (S.mcpServers||[]))
+    if(!srv.tools || !srv.tools.length) fetchMcpTools(srv).then(()=>renderMcpServers()).catch(()=>{});
+  const ob = (typeof ombreServer==="function") ? ombreServer() : null;
+  if(ob && (!S.ombreTools || !S.ombreTools.length)
+     && !(S.mcpServers||[]).some(x=>x.url===ob.url && x.tools && x.tools.length))
+    fetchMcpTools(ob).catch(()=>{});
+}
 function currentMcpServer(){
   const i = Number($("#mcpServerSel").value || 0);
   return S.mcpServers[i] || null;
@@ -1588,6 +1639,7 @@ function renderMcpServers(){
     ? "选一个服务器，看看它有哪些工具，或直接调用。" : "还没配置 MCP 服务器，去「设置」里添加。";
   $("#mcpServerList").innerHTML = S.mcpServers.map((s,i)=>`
     <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · ${esc(s.connType||"httpStream")} · Bearer Token ${maskKey(s.token)}</p>
+    <p class="hint">${s.tools && s.tools.length ? "已缓存 "+s.tools.length+" 个工具，聊天时幽看得见："+esc(s.tools.map(t=>t.name).join("、")) : "还没缓存工具清单，点「测试连接」拉一次，之后聊天时幽就看得见工具名了。"}</p>
     <div class="row"><button class="btn soft" data-mcp-test="${i}">测试连接</button>
     <button class="btn soft" data-mcp-edit="${i}">编辑</button>
     <button class="btn danger" data-mcp-del="${i}">删除</button></div>
@@ -1611,8 +1663,7 @@ function renderMcpServers(){
     try{
       mcpSessions.delete(server.url);
       await mcpSession(server);
-      const r = await mcpCall(server, "tools/list", {});
-      const tools = ((r && r.tools)||[]).map(t=>t.name);
+      const tools = (await fetchMcpTools(server)).map(t=>t.name);
       if(box) box.textContent = "连上了。可用工具：" + (tools.join("、") || "（没有公布）");
       logActivity("system", "MCP 测试连接成功", server.name+" · 工具 "+tools.length+" 个").catch(()=>{});
     }catch(e){
@@ -1659,9 +1710,7 @@ $("#mcpListTools").onclick = async ()=>{
   if(!server){ toast("先去设置里添加 MCP 服务器"); return; }
   $("#mcpTools").innerHTML = "连接中…";
   try{
-    await mcpSession(server);
-    const r = await mcpCall(server, "tools/list", {});
-    const tools = (r && r.tools) || [];
+    const tools = await fetchMcpTools(server);
     $("#mcpTools").innerHTML = tools.length
       ? tools.map(t=>`<button data-tool="${esc(t.name)}" title="${esc(t.description||"")}">${esc(t.name)}</button>`).join("")
       : "这个服务器没有公布工具";
@@ -1748,6 +1797,7 @@ async function ombreTools(server){
   const r = await mcpCall(server, "tools/list", {});
   const tools = (r && r.tools) || [];
   ombreToolsCache = {url:server.url, tools};
+  cacheMcpTools(server, tools).catch(()=>{});
   return tools;
 }
 function mcpResultText(r){
@@ -2654,6 +2704,7 @@ return chunks.find(c=>c.chunkId===q) || chunks.find(c=>c.validity!=="superseded"
 }
 const THEME_BY_NAME = {"暖纸":"a","留白":"b","夜灯":"c","自动":"auto","a":"a","b":"b","c":"c","A":"a","B":"b","C":"c"};
 async function executeActions(actions, msg){
+const feedback = []; // MCP 结果/错误回流给幽续一轮
 for(const act of actions){
 if(!act.known){
 await logActivity("action", "幽想做一件没开放的事", "动作「"+act.name+"」不在能力清单里，已忽略。");
@@ -2662,15 +2713,44 @@ continue;
 }
 if(act.tier === "confirm"){ await confirmAction(act, msg); continue; }
 try{
-const note = await runFreeAction(act);
+const note = act.name==="MCP调用" ? await runMcpAction(act) : await runFreeAction(act);
+if(note && note.feedback) feedback.push(note.feedback);
 if(note){ await logActivity(act.name==="主动消息"?"proactive":"action", note.title, note.detail||"",
   note.detailFull?{detailFull:note.detailFull}:undefined);
 await noteOnMessage(msg, note.line); }
 }catch(e){
 await logActivity("action", "幽的动作没做成", act.name+"："+(e.message||e));
 await noteOnMessage(msg, (S.nameYou||"幽")+"想"+act.name+"，没做成。");
+if(act.name==="MCP调用") feedback.push("调用没成："+(e.message||e)+"。检查服务器名、工具名和参数，改对再试一次。");
 }
 }
+return feedback;
+}
+/* 幽调用 MCP 工具：校验参数、代为执行、结果回流、动向留痕（参数脱敏） */
+async function runMcpAction(act){
+const you = S.nameYou||"幽";
+const [serverName, toolName, argsText] = act.args;
+const server = findMcpServer(String(serverName||"").trim());
+if(!server) throw new Error("没找到叫「"+serverName+"」的 MCP 服务器（已配置："+((S.mcpServers||[]).map(x=>x.name).join("、")||"无")+(S.ombreUrl?"、Ombre":"")+"）");
+let args = {};
+try{ args = JSON.parse(String(argsText||"{}").trim() || "{}"); }
+catch(_){ throw new Error("参数不是正确的 JSON："+String(argsText||"").slice(0,80)); }
+let tools = server.tools && server.tools.length ? server.tools
+  : (server.name==="Ombre" ? S.ombreTools : null);
+if(!tools || !tools.length) tools = await fetchMcpTools(server);
+const tool = tools.find(t=>t.name===toolName);
+if(!tool) throw new Error(server.name+" 没有叫「"+toolName+"」的工具，可用的是："+tools.map(t=>t.name).join("、"));
+const errs = ActionCore.validateMcpArgs(tool, args);
+if(errs.length) throw new Error("参数不对（"+errs.join("；")+"）。这个工具"+ActionCore.schemaSummary(tool));
+await mcpSession(server);
+const r = await mcpCall(server, "tools/call", {name:toolName, arguments:args});
+const text = mcpResultText(r);
+const isErr = r && r.isError;
+return {title:you+"调用了 "+server.name+"·"+toolName,
+detail:"参数 "+summarizeArgs(args)+(isErr?" · 对方报了错":""),
+detailFull:(text||"").slice(0,600),
+line:you+"调用了 "+server.name+" 的 "+toolName+"。",
+feedback:server.name+"·"+toolName+" 返回："+(text||"（没有返回内容）").slice(0,3000)};
 }
 async function runFreeAction(act){
 const you = S.nameYou||"幽", a = act.args;
@@ -2951,5 +3031,6 @@ $("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Num
   checkReminders(); setInterval(checkReminders, 60000);
   ingestNewMessages(false).catch(()=>{});
   if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
+  refreshMcpToolsInBackground();
   setupServiceWorker();
 })();

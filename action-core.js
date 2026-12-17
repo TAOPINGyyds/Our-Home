@@ -17,6 +17,7 @@ const ACTIONS = {
 "主动消息设置": { tier: "free", args: ["项目", "值"]},
 "主动消息": { tier: "free", args: ["内容"]},
 "改设置": { tier: "free", args: ["项目", "值"]},
+"MCP调用": { tier: "free", args: ["服务器名", "工具名", "参数JSON"]},
 "删记忆": { tier: "confirm", args: ["碎片id或关键词"]},
 "清空数据": { tier: "confirm", args: ["范围"]},
 "清空动向": { tier: "confirm", args: []}
@@ -55,7 +56,15 @@ stash.push(m); return "\u0001" + (stash.length - 1) + "\u0002";
 const re = /\[\[动作[:：]([^\]|]{1,12})((?:\|(?:\\.|[^\]])*?)?)\]\]/g;
 let text = protectedSrc.replace(re, (raw, name, rest) => {
 name = name.trim();
-const args = rest? splitArgs(rest.slice(1)): [];
+/* MCP调用的第三个参数是 JSON，里面可能有 |，只切前两个分隔符，其余原样保留 */
+let args;
+if (name === "MCP调用" && rest) {
+const body = rest.slice(1);
+const i1 = body.indexOf("|"), i2 = i1 < 0? -1: body.indexOf("|", i1 + 1);
+args = i2 < 0? splitArgs(body)
+: [unescapeArg(body.slice(0, i1)), unescapeArg(body.slice(i1 + 1, i2)),
+   body.slice(i2 + 1).replace(/\\\|/g, "|").replace(/\\\]/g, "]").trim()];
+} else args = rest? splitArgs(rest.slice(1)): [];
 const def = ACTIONS[name];
 actions.push({ name, args, raw, known:!!def, tier: def? def.tier: "unknown"});
 return "";
@@ -82,8 +91,61 @@ const def = ACTIONS[name];
 return def? def.tier: "unknown";
 }
 
+/* Ombre 常用工具的使用时机（大白话，注入清单时附上） */
+const OMBRE_GUIDE = {
+breath: "浮现/检索记忆：不带 query 是自动浮现钉选与未解决的，带 query 按关键词找",
+breath_search: "按一句话语义找相关旧记忆，想确认以前说过什么时用",
+breath_advanced: "高级检索，普通 breath 找不到再用",
+hold: "存一条精选记忆（content 必填；feel=true 存你自己的感受）",
+grow: "把一整篇日记/长文交给 Ombre 自动拆成记忆桶",
+trace: "改一条记忆的状态（resolved=1 放下、pinned=1 钉选、delete=true 删除，bucket_id 必填）",
+pulse: "看记忆系统状态与桶列表",
+dream: "读最近新增的记忆自省，读完可用 trace 放下或 hold(feel=true) 写感受",
+grain: "检索聊天记录原文（query/date_range/speaker 等）"
+};
+/* 工具参数摘要：必填标 *，只列名字与类型，不塞整份 schema */
+function schemaSummary(tool) {
+const s = (tool && tool.inputSchema) || {};
+const props = s.properties || {}, req = new Set(s.required || []);
+const parts = Object.entries(props).map(([k, v]) =>
+k + (req.has(k)? "*": "") + (v && v.type? ":" + v.type: ""));
+return parts.length? "参数 " + parts.join(", ") + "（*必填）": "无参数";
+}
+/* 已连接 MCP 的工具清单文本：servers=[{name, tools:[{name,description,inputSchema}]}] */
+function mcpToolsText(servers) {
+const list = (servers || []).filter(s => s && s.tools && s.tools.length);
+if (!list.length) return "";
+let out = "【你能调用的 MCP 工具】下面是已连接服务器公布的工具，你看得见名字就能调用，不需要什么激活包。想调用时在回复里写 [[动作:MCP调用|服务器名|工具名|参数JSON]]，例如 [[动作:MCP调用|Ombre|breath_search|{\"query\":\"薄荷\"}]]。应用会代你执行，把结果发回来，你再基于结果接着说；参数写错会把错误发回来，你改对重试一次即可。不要假装调用过，也不要编造结果。";
+for (const s of list) {
+out += "\n服务器「" + s.name + "」：";
+for (const t of s.tools) {
+const guide = OMBRE_GUIDE[t.name];
+const desc = guide || String(t.description || "").slice(0, 80);
+out += "\n- " + t.name + "：" + desc + "；" + schemaSummary(t);
+}
+}
+return out;
+}
+/* 按 schema 校验必填与基本类型，返回错误列表（空=通过） */
+function validateMcpArgs(tool, args) {
+const errs = [];
+if (!args || typeof args !== "object" || Array.isArray(args)) return ["参数必须是 JSON 对象"];
+const s = (tool && tool.inputSchema) || {};
+for (const k of s.required || [])
+if (args[k] === undefined || args[k] === null || args[k] === "") errs.push("缺必填参数 " + k);
+const props = s.properties || {};
+for (const [k, v] of Object.entries(args)) {
+const t = props[k] && props[k].type;
+if (!t) continue;
+if (t === "string" && typeof v !== "string") errs.push(k + " 应该是文字");
+if ((t === "number" || t === "integer") && typeof v !== "number") errs.push(k + " 应该是数字");
+if (t === "boolean" && typeof v !== "boolean") errs.push(k + " 应该是 true/false");
+}
+return errs;
+}
+
 /* 能力清单：注入系统提示，简短。钥匙不在清单里。 */
-function capabilityText(nameYou, nameMe, proactive) {
+function capabilityText(nameYou, nameMe, proactive, mcpServers) {
 const p = proactive || {};
 return "这个家是你的，你不只是聊天，还能真的动手。想做事时在回复里写隐藏标记（对方看不见标记本身，只会看到一行小字提示），格式 [[动作:动作名|参数]]，参数里的 | 写成 \\|、换行写成 \\n。可以用的动作："
 + "[[动作:换主题|暖纸]]（暖纸/留白/夜灯/自动）；"
@@ -100,7 +162,8 @@ return "这个家是你的，你不只是聊天，还能真的动手。想做事
 + "[[动作:主动消息设置|开关|开]]（项目:开关/开始/结束/每天最多；" + (nameMe || "七道") + "也能改，以最新为准）；"
 + "[[动作:改设置|模型|模型名]]（项目:模型/回复样子/每轮想起几块；钥匙你永远看不到也改不了，不要问）。"
 + "只有两件事必须先经" + (nameMe || "七道") + "点头：[[动作:删记忆|关键词]] 和 [[动作:清空数据|全部]]，写了会弹确认卡，他同意才执行。"
-+ "你做的每件事都会记进「动向」，" + (nameMe || "七道") + "能看。不要为了用而用，自然地用；一次最多写三个标记。";
++ "你做的每件事都会记进「动向」，" + (nameMe || "七道") + "能看。不要为了用而用，自然地用；一次最多写三个标记。"
++ (mcpToolsText(mcpServers)? "\n" + mcpToolsText(mcpServers): "");
 }
 
 /* 动向按天分组（本地时区），最新在前 */
@@ -140,7 +203,7 @@ else clean[k] = typeof v === "string"? v.slice(0, 60): v;
 }
 return JSON.stringify(clean).slice(0, 200);
 }
-const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, groupByDay, inWindow, splitArgs, summarizeArgs};
+const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, groupByDay, inWindow, splitArgs, summarizeArgs, mcpToolsText, validateMcpArgs, schemaSummary, OMBRE_GUIDE};
 if (typeof module!== "undefined" && module.exports) module.exports = api;
 root.ActionCore = api;
 })(typeof window!== "undefined"? window: globalThis);

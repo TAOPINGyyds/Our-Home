@@ -6,7 +6,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const FILLER = /^(嗯+|啊+|哦+|哈+|哈哈+|呵呵+|嘿嘿+|唔+|呃+|额+|好+|好的|行|ok|OK|嗯嗯|啊啊|哦哦|贴贴|抱抱|亲亲|摸摸|蹭蹭|🥺|😭|😂|❤️|♥|…|\.+|。+|！+|？+|~+|～+)$/i;
 
 function isFillerMessage(m) {
-if (!m) return true;
+if (!m || m.role === "system") return true; // 工具结果等系统行不进记忆
 const t = String(m.text || "").trim();
 if (!t) return true; // 纯图片/视频/贴图不进向量库
 if (/^\[(贴图|表情|图片|视频|语音)\]$/.test(t)) return true;
