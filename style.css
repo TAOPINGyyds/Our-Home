@@ -21,7 +21,7 @@
 html[data-theme="a"]{
   --bg:#faf6ec; --bg-glow:#fdf9f0;
   --surface:#fffdf7; --surface-2:#f5eedd; --surface-3:#f0e2cb;
-  --ink:#38302a; --ink-strong:#33291f; --muted:#9a8468; --faint:#b3a184;
+  --ink:#38302a; --ink-strong:#33291f; --muted:#7d6a4f; --faint:#b3a184;
   --line:#ece1cd; --line-soft:#f0e5cf;
   --accent:#bf6b45; --accent-deep:#a35c38; --accent-ink:#fdf6ea;
   --user-bg:#f3e8d2; --user-line:#e7d7b8; --user-ink:#4a3d2c;
@@ -40,7 +40,7 @@ html[data-theme="a"]{
 html[data-theme="b"]{
   --bg:#ffffff; --bg-glow:#ffffff;
   --surface:#ffffff; --surface-2:#f7f7f7; --surface-3:#f0f0f0;
-  --ink:#1c1c1c; --ink-strong:#171717; --muted:#8f8f8f; --faint:#c2c2c2;
+  --ink:#1c1c1c; --ink-strong:#171717; --muted:#6f6f6f; --faint:#c2c2c2;
   --line:#ececec; --line-soft:#f3f3f3;
   --accent:#171717; --accent-deep:#000000; --accent-ink:#ffffff;
   --user-bg:#f4f4f4; --user-line:#f4f4f4; --user-ink:#171717;
@@ -536,3 +536,112 @@ html[data-bubble="plain"] .msg .bubble{ background:transparent; border:none; pad
   .theme-btn{ padding:7px 10px 7px 8px; }
   .theme-btn span{ font-size:12px; }
 }
+
+/* ---------- 设计打磨层（you-home-ui-design skill） ----------
+   原则：只动共享 token 与组件层；克制、留白、细线；
+   动效 120–350ms 阶梯；状态完整；三主题同一套语义。 */
+:root{
+  --dur-press:140ms; --dur-state:200ms; --dur-page:300ms;
+  --focus-ring:0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+html[data-theme="a"]{ --on-accent:#fdf6ea; }
+html[data-theme="b"]{ --on-accent:#ffffff; }
+html[data-theme="c"]{ --on-accent:#2a1e12; }
+
+::selection{ background:color-mix(in srgb, var(--accent) 26%, transparent); }
+.stats strong,.ver-count,.range-row output,.msg .meta time{ font-variant-numeric:tabular-nums; }
+
+/* 焦点态：键盘用户看得见，鼠标用户不被打扰 */
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible{
+  outline:none; box-shadow:var(--focus-ring); border-radius:var(--r-md);
+}
+#tabbar button:focus-visible,.palace-tabs button:focus-visible,
+.settings-nav button:focus-visible,.theme-btn:focus-visible{ border-radius:var(--r-pill); }
+input:focus,select:focus,textarea:focus{ box-shadow:var(--focus-ring); }
+#composer:focus-within{
+  border-color:color-mix(in srgb, var(--accent) 55%, var(--field-line));
+  box-shadow:var(--shadow), var(--focus-ring);
+}
+
+/* 按下反馈：立刻、轻、统一 */
+.btn,.theme-btn,.palace-tabs button,.settings-nav button,.chunk-actions button,
+.tool-list button,.swatch,.round-btn,.send-btn{
+  transition:transform var(--dur-press) var(--ease), background-color var(--dur-state) var(--ease),
+    border-color var(--dur-state) var(--ease), color var(--dur-state) var(--ease), opacity var(--dur-state) var(--ease);
+}
+.btn:active,.theme-btn:active,.palace-tabs button:active,.chunk-actions button:active,
+.tool-list button:active{ transform:scale(.97); }
+.round-btn:active{ transform:scale(.92); }
+.btn:disabled,.send-btn:disabled{ opacity:.42; cursor:default; transform:none; }
+.btn{ min-height:42px; }
+.btn.primary{ box-shadow:0 6px 16px -8px color-mix(in srgb, var(--accent) 65%, transparent); }
+.btn.soft:active{ border-color:var(--line); }
+
+/* hover 只给有鼠标的设备，且必须更醒目不能更淡 */
+@media (hover:hover){
+  .btn.soft:hover,.theme-btn:hover,.chunk-actions button:hover,.tool-list button:hover{
+    border-color:var(--accent); color:var(--accent-deep);
+  }
+  .btn.primary:hover{ background:var(--accent-deep); }
+  .item:hover{ border-color:var(--line); }
+  .settings-nav button:hover,.palace-tabs button:hover{ color:var(--ink-strong); }
+  .msg .actions{ opacity:0; transition:opacity var(--dur-state) var(--ease); }
+  .msg:hover .actions,.msg:focus-within .actions{ opacity:1; }
+  #tabbar button:hover{ color:var(--ink); }
+  .round-btn:hover{ background:var(--surface-2); color:var(--accent-deep); }
+}
+
+/* 层级：卡片靠细线+极淡影，不堆叠；标题与正文拉开 */
+.card{ box-shadow:0 1px 2px rgba(60,44,24,.04), 0 8px 24px -18px rgba(60,44,24,.18); }
+html[data-theme="c"] .card{ box-shadow:0 1px 2px rgba(0,0,0,.25), 0 10px 26px -18px rgba(0,0,0,.6); }
+.card-title{ margin-bottom:var(--s3); }
+.card-title .ic{ width:18px; height:18px; }
+.item{ box-shadow:none; }
+.item p{ color:var(--muted); }
+.page-head .kicker{ letter-spacing:.32em; }
+.hint{ line-height:1.75; }
+.field>span{ margin-bottom:8px; }
+.check-field{ align-items:center; }
+.check-field input{ width:20px; height:20px; border-radius:6px; }
+
+/* 设置子页：选中态全站统一（浅底+加粗），手机端是可滑小条 */
+.settings-nav button{ transition:background-color var(--dur-state) var(--ease), color var(--dur-state) var(--ease); }
+.settings-nav button.active{ box-shadow:inset 0 0 0 1px var(--line-soft); }
+.palace-tabs button.active{ color:var(--on-accent); font-weight:600; }
+@media (max-width:640px){
+  .settings-nav button{ padding:8px 14px; border-radius:var(--r-pill); }
+  .settings-nav button.active{ background:var(--surface-2); }
+}
+
+/* 聊天：气泡呼吸、操作行安静、版本计数对齐 */
+.msg .bubble{ padding:9px 14px; line-height:calc(var(--diy-line-height) + .04); }
+.msg.you .body.bubbles{ gap:5px; }
+.msg .actions button{ min-height:30px; }
+.msg .meta{ margin-bottom:6px; }
+.dayline{ display:flex; align-items:center; gap:14px; }
+.dayline::before,.dayline::after{ content:""; flex:1; height:1px; background:var(--line-soft); }
+.empty-note,.empty{ padding:56px 28px; }
+.empty-note .big{ font-weight:600; }
+
+/* 底栏：选中加一层极淡底，形状也说话不只靠颜色 */
+#tabbar button{ transition:color var(--dur-state) var(--ease), background-color var(--dur-state) var(--ease); }
+#tabbar button.active{ background:color-mix(in srgb, var(--accent) 9%, transparent); }
+#tabbar button:active .ic{ transform:scale(.92); }
+
+/* 弹层：抓手条暗示可下滑关闭；toast 不抢戏 */
+#modalCard::before{
+  content:""; display:block; width:40px; height:4px; border-radius:var(--r-pill);
+  background:var(--line); margin:-8px auto 14px;
+}
+@media (min-width:760px){ #modalCard::before{ display:none; } }
+#toast{ font-size:13.5px; padding:10px 20px; }
+
+/* 滚动条安静；图片圆角与卡片同心 */
+.page,.settings-panels,#msgList{ scrollbar-color:var(--line) transparent; }
+.msg img,.msg video{ border-radius:var(--r-md); }
+.stats div{ border-radius:var(--r-md); }
+.stats strong{ font-variant-numeric:tabular-nums; }
+
+/* 页面入场收敛到阶梯内；同级只淡入微移 */
+.page.active{ animation-duration:var(--dur-page); }
+.msg{ animation-duration:260ms; }
