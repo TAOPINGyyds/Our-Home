@@ -49,6 +49,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   salienceThreshold:0.05, dreamTriggerChunks:60, growthEveryRounds:50, growthEverySummaries:5,
   diyFontSize:15, diyLineHeight:1.65, diyBubbleRadius:18, diyMsgGap:22, diyAvatarSize:32,
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
+  replyStyle:"short",
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
@@ -132,6 +133,19 @@ function fitViewport(){
 }
 if(window.visualViewport){ visualViewport.addEventListener("resize", fitViewport); visualViewport.addEventListener("scroll", fitViewport); }
 window.addEventListener("resize", fitViewport); fitViewport();
+function renderReplyStyleBtn(){
+  const b = $("#replyStyleBtn"); if(!b) return;
+  b.querySelector("span").textContent = S.replyStyle === "whole" ? "整段" : "短句";
+  const sel = $("#setReplyStyle"); if(sel) sel.value = S.replyStyle || "short";
+}
+async function setReplyStyle(style){
+  S.replyStyle = style === "whole" ? "whole" : "short";
+  await saveSettings(); renderReplyStyleBtn(); renderMessages();
+}
+$("#replyStyleBtn").onclick = () => {
+  setReplyStyle(S.replyStyle === "whole" ? "short" : "whole");
+  toast(S.replyStyle === "whole" ? "回复样子：整段（做事方便）" : "回复样子：日常短句");
+};
 $("#themeBtn").onclick = () => {
   const order = ["auto","a","b","c"];
   S.theme = order[(order.indexOf(S.theme)+1)%4];
@@ -162,8 +176,10 @@ function ombreDiagHTML(m){
   return m.ombreDiag.map(e=>`<br>Ombre 写回：${esc(e.title)}（${esc(e.reason)}）`).join("");
 }
 function recalledHTML(m){
+  const vNote = m.versionNote ? `<br>${esc(m.versionNote)}` : "";
   if(!m.recalled || !m.recalled.length){
-    return m.recallDiag ? `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}<br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}</p></details>` : "";
+    if(m.recallDiag) return `<details class="recalled"><summary>这轮没想起旧记忆</summary><p class="diag">${esc(m.recallDiag.mode||"")} · 候选 ${m.recallDiag.candidates||0} 块${m.recallDiag.note?" · "+esc(m.recallDiag.note):""}<br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p></details>`;
+    return m.versionNote ? `<details class="recalled"><summary>这条重说过</summary><p class="diag">${esc(m.versionNote)}</p></details>` : "";
   }
   const d = m.recallDiag || {};
   return `<details class="recalled"><summary>${esc(S.nameYou||"幽")}这轮想起了什么（${m.recalled.length} 块）</summary>
@@ -171,13 +187,31 @@ function recalledHTML(m){
     <p class="diag">召回方式：${esc(d.mode||"")} · 候选 ${d.candidates||0} 块${d.gate!=null?` · 相似度门槛 ${d.gate}${d.calibrated?"（自动校准）":""}`:""}
     ${(d.injected||[]).map(x=>`<br>注入：${esc(x.title)}（余弦 ${x.cos==null?"—":x.cos} / BM25 ${x.bm25}${x.cooled?" / 冷却降权":""}）`).join("")}
     ${(d.rejected||[]).slice(0,4).map(x=>`<br>没注入：${esc(x.title)}（${esc(x.reason)}）`).join("")}
-    <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}</p></details>`;
+    <br>${OMBRE_RECALL_NOTE}${ombreDiagHTML(m)}${vNote}</p></details>`;
 }
 function mediaHTML(m){
   if(!m.media) return "";
   return m.media.type.startsWith("video")
     ? `<video src="${m.media.data}" controls playsinline></video>`
     : `<img src="${m.media.data}" alt="图片">`;
+}
+/* 回复样子：日常短句拆小气泡 / 整段。只改显示，原文 m.text 不动。 */
+function bodyHTML(m){
+  if(m.role === "you" && S.replyStyle !== "whole" && !m.streaming && m.text){
+    const bubbles = ChatCore.splitBubbles(m.text);
+    if(bubbles.length > 1)
+      return `<div class="body bubbles">${bubbles.map(b=>`<div class="bubble">${esc(b)}</div>`).join("")}${mediaHTML(m)}</div>`;
+  }
+  return `<div class="body">${esc(m.text)}${mediaHTML(m)}</div>`;
+}
+function versionSwitcherHTML(m){
+  if(m.role !== "you" || !m.versions || m.versions.length < 2) return "";
+  const i = m.verIdx || 0, n = m.versions.length;
+  return `<span class="ver-switch">
+    <button data-act="ver-prev" ${i<=0?"disabled":""} aria-label="上一版">‹</button>
+    <span class="ver-count">${i+1}/${n}</span>
+    <button data-act="ver-next" ${i>=n-1?"disabled":""} aria-label="下一版">›</button>
+  </span>`;
 }
 function renderMessages(){
   const box = $("#msgList");
@@ -186,39 +220,128 @@ function renderMessages(){
       <div class="avatar serif" aria-hidden="true">${avatarHTML(m.role==="me"?"me":"you")}</div>
       <div class="msg-main">
       <div class="meta"><span class="who-name">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</span><time>${fmtTime(m.ts)}</time></div>
-      <div class="body">${esc(m.text)}${mediaHTML(m)}</div>
+      ${bodyHTML(m)}
       ${recalledHTML(m)}
       <div class="actions">
+        ${versionSwitcherHTML(m)}
         ${m.role==="you"
           ? `<button data-act="tts"><svg class="ic"><use href="#i-speaker"/></svg>朗读</button>
-             <button data-act="regen"><svg class="ic"><use href="#i-refresh"/></svg>重新回复</button>`
+             <button data-act="regen"><svg class="ic"><use href="#i-refresh"/></svg>重说</button>`
           : `<button data-act="edit"><svg class="ic"><use href="#i-pen"/></svg>编辑重发</button>`}
+        <button data-act="copy">复制</button>
         <button data-act="del"><svg class="ic"><use href="#i-trash"/></svg>删除</button>
       </div>
       </div>
     </div>`).join("");
   box.scrollTop = box.scrollHeight;
   box.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = () => msgAction(btn));
+  bindMsgMenus(box);
+}
+/* 点按气泡或长按消息，出操作菜单 */
+function bindMsgMenus(box){
+  box.querySelectorAll(".msg").forEach(el => {
+    const m = messages.find(x => x.id === el.dataset.id);
+    if(!m) return;
+    let timer = null, longPressed = false;
+    el.addEventListener("pointerdown", e => {
+      if(e.target.closest("button,details,a,video")) return;
+      longPressed = false;
+      timer = setTimeout(() => { longPressed = true; openMsgMenu(m); }, 550);
+    });
+    const cancel = () => { if(timer) clearTimeout(timer); timer = null; };
+    el.addEventListener("pointerup", cancel);
+    el.addEventListener("pointermove", cancel);
+    el.addEventListener("pointercancel", cancel);
+    el.addEventListener("contextmenu", e => {
+      if(e.target.closest("button,details,a")) return;
+      e.preventDefault(); openMsgMenu(m);
+    });
+    el.querySelector(".body").addEventListener("click", e => {
+      if(longPressed) { longPressed = false; return; }
+      if(window.getSelection && String(window.getSelection())) return;
+      openMsgMenu(m);
+    });
+  });
+}
+function openMsgMenu(m){
+  const isYou = m.role === "you";
+  const verInfo = isYou && m.versions && m.versions.length > 1
+    ? `<p class="hint">这是第 ${(m.verIdx||0)+1} 版，一共 ${m.versions.length} 版，气泡下面能左右切换。</p>` : "";
+  showModal(`<h3>${isYou ? esc(S.nameYou||"幽") + "的话" : "你的话"}</h3>${verInfo}
+    <div class="menu-list">
+      <button class="btn soft" data-menu="copy">复制</button>
+      ${isYou ? `<button class="btn soft" data-menu="tts">朗读</button>
+                 <button class="btn soft" data-menu="regen">重说一版</button>`
+              : `<button class="btn soft" data-menu="edit">编辑重发</button>`}
+      <button class="btn danger" data-menu="del">删除</button>
+    </div>`);
+  $$("#modalBody [data-menu]").forEach(b => b.onclick = () => {
+    closeModal(); doMsgAction(b.dataset.menu, m);
+  });
+}
+async function copyText(text){
+  try{ await navigator.clipboard.writeText(text); toast("复制好了"); }
+  catch(_){
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); toast("复制好了"); }
+    catch(__){ toast("复制不了，长按文字手动选吧"); }
+    ta.remove();
+  }
+}
+/* 消息被删/被改后，含它的记忆碎片作废，不让旧话留在记忆里 */
+async function supersedeChunksForMessages(ids, reason){
+  const idSet = new Set(ids);
+  let n = 0;
+  for(const c of chunks){
+    if(c.validity !== "superseded" && (c.msgIds||[]).some(id => idSet.has(id))){
+      c.validity = "superseded"; c.supersededBy = reason;
+      await dbPut("chunks", c); n++;
+    }
+  }
+  return n;
 }
 async function msgAction(btn){
   const id = btn.closest(".msg").dataset.id, m = messages.find(x=>x.id===id);
-  if(!m) return;
-  if(btn.dataset.act==="del"){ messages = messages.filter(x=>x.id!==id); await dbDel("messages",id); renderMessages(); }
-  if(btn.dataset.act==="tts") speak(m.text);
-  if(btn.dataset.act==="edit"){
-    const text = prompt("改好后重新发送（后面的对话会清掉）：", m.text);
-    if(text===null || !text.trim()) return;
+  if(m) await doMsgAction(btn.dataset.act, m);
+}
+async function doMsgAction(act, m){
+  if(act === "copy") return copyText(m.text || "");
+  if(act === "tts") return speak(m.text);
+  if(act === "ver-prev" || act === "ver-next"){
+    if(sending) return;
+    const next = (m.verIdx || 0) + (act === "ver-next" ? 1 : -1);
+    if(ChatCore.switchVersion(m, next)){
+      await dbPut("messages", m); renderMessages();
+      await handleVersionMemory(m);
+    }
+    return;
+  }
+  if(act === "del"){
+    if(sending) return;
+    messages = messages.filter(x => x.id !== m.id);
+    await dbDel("messages", m.id);
+    await supersedeChunksForMessages([m.id], "deleted:" + m.id);
+    renderMessages(); renderPalace();
+    return;
+  }
+  if(act === "edit"){
+    if(sending) return;
     const idx = messages.indexOf(m);
-    for(const old of messages.slice(idx)) await dbDel("messages", old.id);
+    const after = messages.length - idx - 1;
+    const text = prompt("改好后重新发送：", m.text);
+    if(text === null || !text.trim()) return;
+    if(after > 0 && !confirm(`改完后，后面的 ${after} 条对话会作废清掉，继续吗？`)) return;
+    const removed = messages.slice(idx);
+    for(const old of removed) await dbDel("messages", old.id);
+    await supersedeChunksForMessages(removed.map(x => x.id), "edited:" + m.id);
     messages = messages.slice(0, idx);
     await sendUser(text.trim(), m.media || null);
+    return;
   }
-  if(btn.dataset.act==="regen"){
-    const idx = messages.indexOf(m);
-    const prevUser = [...messages.slice(0,idx)].reverse().find(x=>x.role==="me");
-    for(const old of messages.slice(idx)) await dbDel("messages", old.id);
-    messages = messages.slice(0, idx); renderMessages();
-    if(prevUser) await replyFromYou();
+  if(act === "regen"){
+    if(sending) return;
+    await replyFromYou({target: m});
   }
 }
 $("#fileInput").onchange = e => {
@@ -254,8 +377,9 @@ async function sendUser(text, media){
   messages.push(m); await dbPut("messages", m); renderMessages();
   await replyFromYou();
 }
-function historyForApi(recall){
-  const hist = messages.slice(-40).map(m=>({
+function historyForApi(recall, beforeIdx){
+  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+  const hist = scope.slice(-40).map(m=>({
     role: m.role==="me" ? "user" : "assistant",
     content: m.text || (m.media ? (m.media.type.startsWith("video") ? "[发了一个视频]" : "[发了一张图片]") : "") }))
     .filter(m=>m.content);
@@ -272,22 +396,41 @@ function historyForApi(recall){
             {role:"assistant", content:"嗯，我都记着。"}, ...hist];
   return hist;
 }
-async function replyFromYou(){
+/* opts.target 有值 = 重说这一条：新版追加进 versions，旧版保留可切回；
+   上下文只取这条之前的对话；失败则旧版原样保留。 */
+async function replyFromYou(opts){
   if(sending) return; sending = true; $("#sendBtn").disabled = true;
-  const draft = {id:uid(), role:"you", text:"", ts:Date.now()};
+  const target = (opts && opts.target) || null;
+  const beforeIdx = target ? messages.indexOf(target) : messages.length;
+  const draft = target || {id:uid(), role:"you", text:"", ts:Date.now()};
+  if(target) ChatCore.ensureVersions(draft);
+  draft.streaming = true;
   let recall = {selected:[], diag:{}, injection:""};
-  try{ recall = await recallMemories(); }catch(_){}
-  draft.recalled = recall.selected; draft.recallDiag = recall.diag;
-  messages.push(draft); renderMessages();
+  try{ recall = await recallMemories(beforeIdx); }catch(_){}
+  if(!target){
+    draft.recalled = recall.selected; draft.recallDiag = recall.diag;
+    messages.push(draft);
+  }
+  renderMessages();
   const bodyEl = () => document.querySelector(`.msg[data-id="${draft.id}"] .body`);
   if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
+  let failed = false;
   try{
-    const full = S.gatewayUrl ? await streamFromGateway(recall, t=>{ draft.text=t; if(bodyEl()) bodyEl().textContent=stripPrivateForDisplay(t); scrollChat(); })
-                              : await demoReply(t=>{ draft.text=t; if(bodyEl()) bodyEl().textContent=stripPrivateForDisplay(t); scrollChat(); });
+    const onText = t => { if(bodyEl()) bodyEl().textContent = stripPrivateForDisplay(t); scrollChat(); };
+    const full = S.gatewayUrl ? await streamFromGateway(recall, onText, beforeIdx)
+                              : await demoReply(onText, beforeIdx);
     const sealed = await extractAndSealPrivate(full || "");
-    draft.text = sealed || "（幽没有回复，检查一下网关设置）";
-    // Ombre 自动写回：不靠模型自觉，规则触发（明确记住 / 情绪时刻）
-    try{
+    const text = sealed || "（幽没有回复，检查一下网关设置）";
+    if(target){
+      ChatCore.addVersion(draft, {text, ts:Date.now(),
+        recalled:recall.selected, recallDiag:recall.diag, ombreDiag:undefined});
+    }else{
+      draft.text = text;
+      ChatCore.ensureVersions(draft);
+    }
+    // Ombre 自动写回：不靠模型自觉，规则触发（明确记住 / 情绪时刻）。
+    // 重说不重复写回，避免同一件事在 Ombre 里记两遍。
+    if(!target) try{
       const lastUser = [...messages].reverse().find(m=>m.role==="me" && m.text);
       const cands = [];
       if(lastUser && S.ombreWriteExplicit !== false){
@@ -301,25 +444,74 @@ async function replyFromYou(){
       }
       if(cands.length){
         draft.ombreDiag = await enqueueOmbreCandidates(cands);
+        if(draft.versions && draft.versions[draft.verIdx])
+          draft.versions[draft.verIdx].ombreDiag = draft.ombreDiag;
         processOmbreQueue(false).then(events=>{
           if(events && events.length){
             draft.ombreDiag = [...(draft.ombreDiag||[]), ...events];
+            if(draft.versions && draft.versions[draft.verIdx])
+              draft.versions[draft.verIdx].ombreDiag = draft.ombreDiag;
             dbPut("messages", draft).catch(()=>{}); renderMessages();
           }
         }).catch(()=>{});
       }
     }catch(_){/* 写回失败不影响聊天，本地数据都在 */}
   }catch(err){
-    draft.text = friendlyError(err);
+    failed = true;
+    if(target){ ChatCore.applyVersion(draft); toast("重说没成，旧版还在：" + friendlyError(err)); }
+    else { draft.text = friendlyError(err); ChatCore.ensureVersions(draft); }
   }
+  draft.streaming = false;
   await dbPut("messages", draft); renderMessages();
   sending = false; $("#sendBtn").disabled = false;
   renderPalaceStats();
+  if(target){
+    if(!failed) handleVersionMemory(draft).then(()=>maybeAutoDream()).catch(()=>{});
+    return;
+  }
   memState.roundsSinceGrowth=(memState.roundsSinceGrowth||0)+1; saveMemState().catch(()=>{});
   if(memState.roundsSinceGrowth>=(Number(S.growthEveryRounds)||50)){memState.roundsSinceGrowth=0; updateGrowth().catch(()=>{});}
   ingestNewMessages(false).then(()=>maybeAutoDream()).catch(()=>{});
   if(S.summaryAux !== false && S.memAuto && pendingMessages().length >= (Number(S.memEvery)||20))
     organizeMemory(false).catch(()=>{});
+}
+/* 重说/切换版本后对齐记忆：含这条消息的旧碎片作废，
+   若这条已被织进记忆，就用当前版重新织一块；还没织的之后自然只记当前版。 */
+async function handleVersionMemory(m){
+  const idx = messages.indexOf(m);
+  const cursorIdx = memState.ingestCursorMsgId
+    ? messages.findIndex(x => x.id === memState.ingestCursorMsgId) : -1;
+  const hadChunks = chunks.some(c => (c.msgIds||[]).includes(m.id));
+  const cursorPassed = cursorIdx >= 0 && idx >= 0 && cursorIdx >= idx;
+  if(!hadChunks && !cursorPassed){
+    m.versionNote = "这条还没织进记忆，之后只记当前这一版，未选中的版本不记。";
+    await dbPut("messages", m); renderMessages(); return;
+  }
+  const voided = await supersedeChunksForMessages([m.id], "reroll:" + m.id + ":" + (m.verIdx||0));
+  let rewoven = 0;
+  if(!MC.isFillerMessage(m)){
+    const prevUser = [...messages.slice(0, idx)].reverse().find(x => x.role === "me" && x.text);
+    const context = prevUser ? [prevUser, m] : [m];
+    const made = MC.chunkMessages(context,
+      {nameMe:S.nameMe||"七道", nameYou:S.nameYou||"幽", sourceType:"online",
+       idSalt:"v" + (m.verIdx||0) + "-" + Date.now().toString(36)});
+    for(const c of made){
+      if(c.salience <= (Number(S.salienceThreshold) ?? 0.05)) continue;
+      const chunk = {...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
+        supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
+        createdAt:Date.now(), textHash:c.chunkId};
+      chunks.unshift(chunk); await dbPut("chunks", chunk); rewoven++;
+      if(embedConfigured()){
+        try{ await embedChunks([chunk]); }catch(_){/* 向量化失败先留着，之后可补 */}
+      }
+    }
+  }
+  m.versionNote = `记忆只记当前这一版：旧版碎片作废 ${voided} 块`
+    + (rewoven ? `，当前版重新织入 ${rewoven} 块。` : "，当前版太淡没织入。")
+    + "重说不重复写回 Ombre。";
+  await dbPut("messages", m);
+  await capacityCleanup();
+  renderMessages(); renderPalace();
 }
 function scrollChat(){ const b=$("#msgList"); b.scrollTop=b.scrollHeight; }
 function friendlyError(err){
@@ -328,8 +520,9 @@ function friendlyError(err){
     return "连不上网关。常见原因：地址填错了、网关没开，或者网关不允许网页直接访问（CORS）。检查「设置」里的网关地址，或在网关那边放行这个页面。";
   return "出错了：" + msg;
 }
-async function demoReply(onText){
-  const last = [...messages].reverse().find(m=>m.role==="me");
+async function demoReply(onText, beforeIdx){
+  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+  const last = [...scope].reverse().find(m=>m.role==="me");
   const lines = [
     "嗯，我在听。",
     last && last.text ? `你说「${last.text.slice(0,40)}」，我记在心里了。` : "你发的我看到了。",
@@ -342,7 +535,7 @@ async function demoReply(onText){
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 
 /* 流式连接现有网关（只连不动） */
-async function streamFromGateway(recalled, onText){
+async function streamFromGateway(recalled, onText, beforeIdx){
   const base = S.gatewayUrl.replace(/\/+$/,"").replace(/\/v1$/,"");
   const isAnthropic = S.format === "anthropic";
   const url = base + (isAnthropic ? "/v1/messages" : "/v1/chat/completions");
@@ -352,10 +545,10 @@ async function streamFromGateway(recalled, onText){
     if(S.gatewayKey) headers["x-api-key"] = S.gatewayKey;
     headers["anthropic-version"] = "2023-06-01";
     headers["anthropic-dangerous-direct-browser-access"] = "true";
-    payload = {model:S.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled)};
+    payload = {model:S.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx)};
   }else{
     if(S.gatewayKey) headers["Authorization"] = "Bearer " + S.gatewayKey;
-    payload = {model:S.model||"default", stream:true, messages:historyForApi(recalled)};
+    payload = {model:S.model||"default", stream:true, messages:historyForApi(recalled, beforeIdx)};
   }
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
@@ -588,10 +781,11 @@ return remove.length;
 
 /* ----- 混合召回：余弦+BM25、门槛自校准、冷却、诊断 ----- */
 let queryVecCache = new Map();
-async function recallMemories(){
+async function recallMemories(beforeIdx){
 const now = Date.now();
-const recent = messages.filter(m=>m.text).slice(-4);
-const lastUser = [...messages].reverse().find(m=>m.role==="me" && m.text);
+const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+const recent = scope.filter(m=>m.text).slice(-4);
+const lastUser = [...scope].reverse().find(m=>m.role==="me" && m.text);
 const diag = {mode: embedConfigured()? "向量+BM25": "BM25（向量模式未启用）",
 candidates:0, gate:null, injected:[], rejected:[], note:""};
 const topK = MC.clamp(S.topK==null || S.topK==="" || !Number.isFinite(Number(S.topK))? 6: Math.round(Number(S.topK)), 0, 12);
@@ -600,8 +794,8 @@ if(!lastUser ||!chunks.length){ diag.note = chunks.length? "没有可召回的�
 let query = lastUser.text.slice(0,500);
 const aux = recent.filter(m=>m!==lastUser).map(m=>m.text).join(" ");
 if(aux) query = (query + " " + aux).slice(0,500);
-const hotIds = new Set(messages.slice(-40).map(m=>m.id));
-const pool = chunks.filter(c=>c.validity!=="superseded" || c.pinned);
+const hotIds = new Set(scope.slice(-40).map(m=>m.id));
+const pool = chunks.filter(c=>c.validity!=="superseded");
 diag.candidates = pool.length;
 const bm25 = MC.bm25Scores(query, pool.map(c=>c.text));
 let cosines = pool.map(()=>null), gateInfo = {gate:0.4, sigma:0.1, irrelevant:0.25};
@@ -1588,6 +1782,10 @@ function setupSettingsLayout(){
     <label class="field"><span>气泡样式</span><select id="diyBubble">
       <option value="theme">跟随风格</option><option value="capsule">胶囊</option>
       <option value="soft">弱气泡</option><option value="plain">无气泡</option></select></label>
+    <label class="field"><span>回复样子</span><select id="setReplyStyle">
+      <option value="short">日常短句 · 拆成小气泡</option>
+      <option value="whole">整段 · 做事方便</option></select>
+      <p class="hint">聊天页右上角也能随时切换。代码、列表、表格不会被拆。</p></label>
     <label class="field"><span>强调色</span><div class="swatches" id="accentSwatches"></div></label>
     <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
@@ -1689,6 +1887,8 @@ function bindDiy(){
   font.value=S.diyFont||"system"; bubble.value=S.diyBubble||"theme";
   font.onchange=async()=>{S.diyFont=font.value;applyAppearance();await saveSettings();};
   bubble.onchange=async()=>{S.diyBubble=bubble.value;applyAppearance();await saveSettings();};
+  const rs=$("#setReplyStyle");
+  if(rs){ rs.value=S.replyStyle||"short"; rs.onchange=()=>setReplyStyle(rs.value); }
   const colors=["","#bf6b45","#8a6d4b","#5f7263","#6b7f9e","#9e6b7f","#333333","#d9a05b"];
   const sw=$("#accentSwatches");
   sw.innerHTML=colors.map(c=>`<button class="swatch ${S.diyAccent===c?"active":""}" data-color="${c}" title="${c||"跟随风格"}" style="background:${c||"linear-gradient(135deg,#faf6ec 50%,#221a15 50%)"}"></button>`).join("");
@@ -1725,7 +1925,7 @@ function bindMemorySettings(){
 /* ---------- 启动 ---------- */
 (async ()=>{
   await openDB(); await loadSettings();
-  applyTheme(); bindSettings(); setupSettingsLayout(); updateStatus(); renderMcpServers();
+  applyTheme(); bindSettings(); setupSettingsLayout(); renderReplyStyleBtn(); updateStatus(); renderMcpServers();
   await loadMemState(); await loadChunks();
   await loadMessages(); await loadMemories(); await loadDiary();
   renderPalace(); updateStorageStatus();

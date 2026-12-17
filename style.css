@@ -509,3 +509,30 @@ img,video{ max-width:100%; }
   .stats{ grid-template-columns:repeat(2,minmax(0,1fr)); }
   #msgList{ padding:16px 14px 10px; }
 }
+
+/* ---------- 日常短句气泡 / 多版本 / 消息菜单 ---------- */
+.top-actions{ display:flex; gap:8px; flex:none; min-width:0; }
+.msg.you .body.bubbles{
+  display:flex; flex-direction:column; align-items:flex-start; gap:6px;
+  background:none; border:none; padding:0; min-width:0; max-width:100%;
+}
+.msg .bubble{
+  background:var(--surface-2); border:1px solid var(--line-soft);
+  border-radius:6px var(--diy-bubble-radius) var(--diy-bubble-radius) var(--diy-bubble-radius);
+  padding:8px 13px; max-width:100%; min-width:0;
+  white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word;
+}
+html[data-bubble="capsule"] .msg .bubble{ border-radius:var(--diy-bubble-radius) var(--diy-bubble-radius) var(--diy-bubble-radius) 6px; }
+html[data-bubble="plain"] .msg .bubble{ background:transparent; border:none; padding:0; }
+.msg .actions{ flex-wrap:wrap; }
+.ver-switch{ display:inline-flex; align-items:center; gap:2px; margin-right:4px; }
+.ver-switch button{ padding:4px 7px; font-size:15px; line-height:1; color:var(--muted); }
+.ver-switch button:disabled{ opacity:.3; }
+.ver-count{ font-size:11.5px; color:var(--faint); min-width:28px; text-align:center; }
+.msg .actions button:disabled{ opacity:.3; }
+.menu-list{ display:flex; flex-direction:column; gap:10px; margin-top:16px; }
+.menu-list .btn{ width:100%; margin-top:0; }
+@media (max-width:480px){
+  .theme-btn{ padding:7px 10px 7px 8px; }
+  .theme-btn span{ font-size:12px; }
+}

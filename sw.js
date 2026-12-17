@@ -1,6 +1,6 @@
 /* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。 */
-const CACHE = "you-home-v4";
-const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "manifest.webmanifest",
+const CACHE = "you-home-v5";
+const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "chat-core.js", "manifest.webmanifest",
                "icon.svg"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

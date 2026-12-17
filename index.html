@@ -43,9 +43,14 @@
       <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">演示模式 · 还没连上网关</span></div>
     </div>
   </div>
-  <button id="themeBtn" class="theme-btn" title="切换风格" aria-label="切换风格">
-    <svg class="ic"><use href="#i-palette"/></svg><span>风格</span>
-  </button>
+  <div class="top-actions">
+    <button id="replyStyleBtn" class="theme-btn" title="回复样子：日常短句 / 整段" aria-label="切换回复样子">
+      <svg class="ic"><use href="#i-chat"/></svg><span>短句</span>
+    </button>
+    <button id="themeBtn" class="theme-btn" title="切换风格" aria-label="切换风格">
+      <svg class="ic"><use href="#i-palette"/></svg><span>风格</span>
+    </button>
+  </div>
 </header>
 
 <main id="pages">
@@ -358,6 +363,7 @@
 
 <script src="memory-core.js"></script>
 <script src="ombre-core.js"></script>
+<script src="chat-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

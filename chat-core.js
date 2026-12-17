@@ -1,0 +1,165 @@
+"use strict";
+/* 聊天显示纯函数：日常短句拆气泡 / 回复多版本。
+   拆分只影响显示，存储与记忆摄入永远用原文。 */
+(function (root) {
+
+/* ---------- 气泡拆分 ---------- */
+const TERMINATORS = "。！？!?…~～";
+const CLOSERS = "」』）)】”\"'》";
+
+function isCodeBlock(block) {
+  return /^\s*(```|~~~)/.test(block);
+}
+function isTableBlock(block) {
+  const lines = block.split("\n").filter(l => l.trim());
+  if (!lines.length) return false;
+  const pipeLines = lines.filter(l => /^\s*\|.*\|\s*$/.test(l)).length;
+  const sepLine = lines.some(l => /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(l) && l.includes("-"));
+  return pipeLines >= 2 || (pipeLines >= 1 && sepLine);
+}
+function isListOrQuoteBlock(block) {
+  const lines = block.split("\n").filter(l => l.trim());
+  if (!lines.length) return false;
+  const marked = lines.filter(l =>
+    /^\s*([-*+•·]|\d+[.、)]|[一二三四五六七八九十]+[、.])\s+/.test(l) ||
+    /^\s*>\s?/.test(l) ||
+    /^\s*#{1,6}\s/.test(l)).length;
+  return marked >= Math.max(1, Math.ceil(lines.length / 2));
+}
+function hasSentenceEnd(text) {
+  return /[。！？!?…]/.test(text) || /\.\s/.test(text) || /\.$/.test(text.trim());
+}
+
+/* 把一段普通文字按句拆开。
+   - 中文句末标点 。！？…~ 及英文 ! ? 直接断句，连续标点算一簇
+   - 英文句号只在后面跟空格/结尾/大写时断；小数 3.14、版本号 v1.2、网址不误拆
+   - 行内代码 `...` 内部不拆
+   - 换行断句 */
+function splitSentences(text) {
+  const out = [];
+  let cur = "";
+  const push = () => { const t = cur.trim(); if (t) out.push(t); cur = ""; };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    // 行内代码整段保留
+    if (ch === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end > i) { cur += text.slice(i, end + 1); i = end + 1; continue; }
+    }
+    if (ch === "\n") { push(); i++; continue; }
+    if (TERMINATORS.includes(ch)) {
+      // 吃掉连续标点簇和收尾引号/括号
+      let j = i;
+      while (j < text.length && TERMINATORS.includes(text[j])) j++;
+      while (j < text.length && CLOSERS.includes(text[j])) j++;
+      cur += text.slice(i, j);
+      i = j;
+      push();
+      continue;
+    }
+    if (ch === ".") {
+      const prev = text[i - 1] || "";
+      const next = text[i + 1] || "";
+      const next2 = text[i + 2] || "";
+      // 省略号 ... 当作一簇
+      if (next === ".") {
+        let j = i;
+        while (j < text.length && text[j] === ".") j++;
+        while (j < text.length && CLOSERS.includes(text[j])) j++;
+        cur += text.slice(i, j); i = j; push(); continue;
+      }
+      const decimal = /\d/.test(prev) && /\d/.test(next);          // 3.14
+      const inWord = /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next); // v1.2 / example.com
+      const abbrev = /(^|[\s.])[A-Za-z]$/.test(cur)                // e.g. / U.S. 这类单字母缩写
+        || /\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|vs|etc|No|Fig)$/.test(cur);
+      if (!decimal && !inWord && !abbrev &&
+          (next === "" || /\s/.test(next) || CLOSERS.includes(next))) {
+        let j = i + 1;
+        while (j < text.length && CLOSERS.includes(text[j])) j++;
+        cur += text.slice(i, j); i = j; push(); continue;
+      }
+      cur += ch; i++; continue;
+    }
+    cur += ch; i++;
+  }
+  push();
+  return out;
+}
+
+/* 主入口：返回气泡数组。代码块/列表/表格/引用/标题整段保留；
+   超过 120 字又没有句号的长段落整段保留（多半是做事的整段输出）。 */
+function splitBubbles(text) {
+  const raw = String(text || "").replace(/\r\n?/g, "\n").trim();
+  if (!raw) return [];
+  // 先把代码块切出来保护，其余按空行分段
+  const segments = [];
+  const fenceRe = /(^|\n)(```|~~~)[^\n]*\n[\s\S]*?(?:\n\2[^\n]*|$)/g;
+  let last = 0, m;
+  while ((m = fenceRe.exec(raw))) {
+    const before = raw.slice(last, m.index + (m[1] ? 1 : 0));
+    if (before.trim()) segments.push({code:false, text:before});
+    segments.push({code:true, text:m[0].trim()});
+    last = m.index + m[0].length;
+  }
+  const tail = raw.slice(last);
+  if (tail.trim()) segments.push({code:false, text:tail});
+
+  const bubbles = [];
+  for (const seg of segments) {
+    if (seg.code) { bubbles.push(seg.text); continue; }
+    for (const block of seg.text.split(/\n{2,}/)) {
+      const b = block.trim();
+      if (!b) continue;
+      if (isCodeBlock(b) || isTableBlock(b) || isListOrQuoteBlock(b) ||
+          (b.length > 120 && !hasSentenceEnd(b))) {
+        bubbles.push(b);
+      } else {
+        bubbles.push(...splitSentences(b));
+      }
+    }
+  }
+  return bubbles.length ? bubbles : [raw];
+}
+
+/* ---------- 回复多版本 ----------
+   消息对象：text 永远是当前版原文（上下文/记忆/导出都读它），
+   versions 存每一版，verIdx 是当前版下标。旧消息没有 versions 时现补。 */
+function ensureVersions(m) {
+  if (!m) return m;
+  if (!Array.isArray(m.versions) || !m.versions.length) {
+    m.versions = [{text: m.text || "", ts: m.ts || Date.now(),
+      recalled: m.recalled, recallDiag: m.recallDiag, ombreDiag: m.ombreDiag}];
+    m.verIdx = 0;
+  }
+  if (typeof m.verIdx !== "number" || m.verIdx < 0 || m.verIdx >= m.versions.length)
+    m.verIdx = m.versions.length - 1;
+  return m;
+}
+function applyVersion(m) {
+  ensureVersions(m);
+  const v = m.versions[m.verIdx];
+  m.text = v.text;
+  m.recalled = v.recalled;
+  m.recallDiag = v.recallDiag;
+  m.ombreDiag = v.ombreDiag;
+  return m;
+}
+function addVersion(m, version) {
+  ensureVersions(m);
+  m.versions.push(version);
+  m.verIdx = m.versions.length - 1;
+  return applyVersion(m);
+}
+function switchVersion(m, idx) {
+  ensureVersions(m);
+  if (idx < 0 || idx >= m.versions.length || idx === m.verIdx) return false;
+  m.verIdx = idx;
+  applyVersion(m);
+  return true;
+}
+
+const api = {splitBubbles, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+root.ChatCore = api;
+})(typeof window !== "undefined" ? window : globalThis);

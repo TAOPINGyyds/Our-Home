@@ -101,7 +101,7 @@ const text = lines.join("\n");
 const labels = extractLabels(text, msgs[0].ts);
 const msgIdStart = msgs[0].id, msgIdEnd = msgs[msgs.length-1].id;
 return {
-chunkId: `${sourceType}:${msgIdStart}:${msgIdEnd}`,
+chunkId: `${sourceType}:${msgIdStart}:${msgIdEnd}` + (opts.idSalt ? ":" + opts.idSalt : ""),
 sourceType, text,
 embedText: (labels.length? "关键词：" + labels.join("、") + "\n": "") + text,
 labels, msgIds: msgs.map(m=>m.id), msgIdStart, msgIdEnd,
