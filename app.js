@@ -71,7 +71,8 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
   showTokens:false, ombreConnType:"httpStream", ombreTools:[],
   modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:""},
-  cloudAutoSync:false, cloudPush:false, cloudVault:false, vapidPublicKey:"" };
+  cloudAutoSync:false, cloudPush:false, cloudVault:false, vapidPublicKey:"",
+  keepAliveAudio:false, keepAliveWakeLock:false, keepAlivePip:false };
 let S = {...DEFAULTS};
 let settingsLoaded = false;
 let ombreSyncConflict = false; // 启动迁移时两份配置冲突，动向里记一笔
@@ -121,7 +122,7 @@ async function flushSettings(){
   try{ await kvSet("settings", S); settingsDirty = false; }catch(_){ /* 本地副本已存，下次再试 */ }
 }
 /* 切后台/关页面前把没存完的设置落盘，回来不丢 */
-document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "hidden") flushSettings(); });
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "hidden"){ flushSettings(); saveUiState(); flushStreamingPartial(); } });
 window.addEventListener("pagehide", ()=>{ flushSettings(); saveUiState(); });
 const maskKey = k => k ? "已保存（…"+k.slice(-4)+"）" : "还没填";
 /* 副模型方案解析：选了方案用方案，未选按规则回退（见 profile-core.js） */
@@ -304,6 +305,10 @@ async function loadMessages(){
     throw e;
   }
   messages = (rows||[]).filter(m=>m && m.id).sort((a,b)=>(a.ts||0)-(b.ts||0));
+  // 上次被系统杀后台时未完成的回复：标中断、保留已生成部分，可点「重说」
+  if(window.KeepAliveCore && KeepAliveCore.markInterrupted(messages)){
+    for(const m of messages) if(m.interrupted) dbPut("messages", m).catch(()=>{});
+  }
   try{
     const known = Number(localStorage.getItem("you-home-msg-count")||0);
     if(messages.length) localStorage.setItem("you-home-msg-count", String(messages.length));
@@ -404,6 +409,7 @@ function renderMessages(){
       <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time></div>
       ${thinkingHTML(m)}
       ${bodyHTML(m)}
+      ${m.interrupted ? foldHTML("回复中断 · 已生成部分保留，可点重说", "", "fold-interrupted") : ""}
       <time class="time-below">${fmtTime(m.ts)}</time>
       ${tokenLineHTML(m)}
       ${actionNotesHTML(m)}
@@ -718,11 +724,16 @@ async function replyFromYou(opts){
     messages.push(draft);
   }
   renderMessages();
+  activeStreamingDraft = draft; activeStreamingTarget = !!target;
   const bodyEl = () => document.querySelector(`.msg[data-id="${draft.id}"] .body`);
   if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
   let failed = false;
   try{
-    const onText = t => { if(bodyEl()) bodyEl().textContent = ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text; scrollChat(); };
+    const onText = t => { const shown = ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text;
+      if(bodyEl()) bodyEl().textContent = shown; scrollChat();
+      // 流式部分定期落盘：被系统杀后台也不丢已生成内容
+      if(target) draft.partialText = shown; else draft.text = shown;
+      draft.interrupted = false; scheduleStreamingSave(); };
     const result = resolveUse("chat").url ? await streamFromGateway(recall, onText, beforeIdx)
                               : await demoReply(onText, beforeIdx);
     const fullRaw = typeof result === "string" ? result : result.text;
@@ -777,7 +788,8 @@ async function replyFromYou(opts){
     if(target){ ChatCore.applyVersion(draft); toast("重说失败，旧版保留：" + friendlyError(err)); }
     else { draft.text = friendlyError(err); ChatCore.ensureVersions(draft); }
   }
-  draft.streaming = false;
+  draft.streaming = false; delete draft.partialText; draft.interrupted = false;
+  if(activeStreamingDraft === draft){ activeStreamingDraft = null; }
   await dbPut("messages", draft); renderMessages();
   let toolFeedback = [];
   if(!failed && draft._pendingActions && draft._pendingActions.length){ const acts=draft._pendingActions; delete draft._pendingActions; try{ toolFeedback = await executeActions(acts, draft); }catch(_){} } else delete draft._pendingActions;
@@ -3565,6 +3577,208 @@ $("#proactiveMax").onchange=async e=>{ S.proactiveMax=Math.min(10,Math.max(0,Num
 }
 
 
+
+/* ---------- 后台保活 ----------
+   网页应用没有前台服务权限，无法像原生应用那样常驻。
+   可用手段：静音音频循环 + Media Session、屏幕唤醒锁、画中画小窗；
+   效果因机型与浏览器而异。被系统杀掉后靠状态恢复兜底（版块/滚动/草稿/中断回复）。 */
+let activeStreamingDraft = null, activeStreamingTarget = false, streamingSaveTimer = null;
+function scheduleStreamingSave(){
+  if(streamingSaveTimer) return;
+  streamingSaveTimer = setTimeout(()=>{ streamingSaveTimer = null; flushStreamingPartial(); }, 1500);
+}
+function flushStreamingPartial(){
+  const d = activeStreamingDraft;
+  if(d && d.streaming) dbPut("messages", d).catch(()=>{});
+}
+const keepAliveState = { audio:"off", wakeLock:"off", pip:"off" };
+let keepAliveAudioEl = null, keepAliveAudioUrl = "", wakeLockSentinel = null;
+let pipVideoEl = null, pipCanvasTimer = null;
+function keepAliveConfig(){ return window.KeepAliveCore ? KeepAliveCore.normalizeKeepAlive(S)
+  : {audio:false, wakeLock:false, pip:false}; }
+function renderKeepAliveStatus(){
+  const el = $("#keepAliveStatus"); if(!el || !window.KeepAliveCore) return;
+  el.innerHTML = KeepAliveCore.statusLines(keepAliveState).map(esc).join("<br>");
+  const btn = $("#keepAliveResume");
+  if(btn) btn.classList.toggle("hidden", keepAliveState.audio !== "blocked");
+}
+function setupMediaSession(){
+  if(!("mediaSession" in navigator)) return;
+  try{
+    const art = S.avatarYou ? [{src:S.avatarYou, sizes:"512x512", type:"image/png"}]
+      : [{src:"icons/icon-512.png", sizes:"512x512", type:"image/png"},
+         {src:"icon.svg", sizes:"any", type:"image/svg+xml"}];
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: S.nameYou || "幽", artist: "我们的家", album: "后台保活", artwork: art });
+    navigator.mediaSession.playbackState = "playing";
+    navigator.mediaSession.setActionHandler("play", ()=>startKeepAliveAudio());
+    navigator.mediaSession.setActionHandler("pause", ()=>{ /* 通知栏暂停即停保活，避免假装运行 */
+      stopKeepAliveAudio(); keepAliveState.audio = "off"; renderKeepAliveStatus(); });
+    navigator.mediaSession.setActionHandler("stop", ()=>{
+      stopKeepAliveAudio(); keepAliveState.audio = "off"; renderKeepAliveStatus(); });
+  }catch(_){}
+}
+async function startKeepAliveAudio(){
+  if(!window.KeepAliveCore){ keepAliveState.audio = "unsupported"; renderKeepAliveStatus(); return false; }
+  try{
+    if(!keepAliveAudioEl){
+      keepAliveAudioEl = document.createElement("audio");
+      keepAliveAudioEl.loop = true; keepAliveAudioEl.preload = "auto";
+      keepAliveAudioEl.setAttribute("playsinline", "");
+      const blob = new Blob([KeepAliveCore.silentWavBytes(2, 8000)], {type:"audio/wav"});
+      keepAliveAudioUrl = URL.createObjectURL(blob);
+      keepAliveAudioEl.src = keepAliveAudioUrl;
+      document.body.appendChild(keepAliveAudioEl);
+    }
+    await keepAliveAudioEl.play();
+    keepAliveState.audio = "on"; setupMediaSession();
+  }catch(_){
+    // 浏览器要求用户手势才能播放：如实标受阻，等点按恢复
+    keepAliveState.audio = "blocked";
+  }
+  renderKeepAliveStatus();
+  return keepAliveState.audio === "on";
+}
+function stopKeepAliveAudio(){
+  if(keepAliveAudioEl){ try{ keepAliveAudioEl.pause(); }catch(_){} }
+  if("mediaSession" in navigator){ try{ navigator.mediaSession.playbackState = "none"; }catch(_){} }
+}
+async function startWakeLock(){
+  if(!("wakeLock" in navigator)){ keepAliveState.wakeLock = "unsupported"; renderKeepAliveStatus(); return; }
+  if(document.visibilityState !== "visible") return; // 隐藏时申请必失败，回来再申请
+  try{
+    wakeLockSentinel = await navigator.wakeLock.request("screen");
+    keepAliveState.wakeLock = "on";
+    wakeLockSentinel.addEventListener("release", ()=>{
+      if(keepAliveState.wakeLock === "on") keepAliveState.wakeLock = "off";
+      wakeLockSentinel = null; renderKeepAliveStatus();
+    });
+  }catch(_){ keepAliveState.wakeLock = "blocked"; }
+  renderKeepAliveStatus();
+}
+function stopWakeLock(){
+  if(wakeLockSentinel){ try{ wakeLockSentinel.release(); }catch(_){} wakeLockSentinel = null; }
+  keepAliveState.wakeLock = "off"; renderKeepAliveStatus();
+}
+function drawPipCanvas(canvas){
+  const ctx = canvas.getContext("2d"); if(!ctx) return;
+  ctx.fillStyle = "#f3ead9"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const name = S.nameYou || "幽";
+  const finish = () => {
+    ctx.fillStyle = "#5a4632"; ctx.textAlign = "center";
+    ctx.font = "600 44px sans-serif"; ctx.fillText(name, canvas.width/2, canvas.height - 36);
+  };
+  if(S.avatarYou){
+    const img = new Image();
+    img.onload = ()=>{ ctx.drawImage(img, 40, 24, canvas.width-80, canvas.width-80); finish(); };
+    img.onerror = finish;
+    img.src = S.avatarYou;
+  }else{
+    ctx.fillStyle = "#8a6a4a"; ctx.textAlign = "center";
+    ctx.font = "120px serif"; ctx.fillText(name.slice(0,1), canvas.width/2, 190);
+    finish();
+  }
+}
+async function startPip(){
+  if(!document.pictureInPictureEnabled || !HTMLVideoElement.prototype.requestPictureInPicture){
+    keepAliveState.pip = "unsupported"; renderKeepAliveStatus();
+    toast("当前浏览器不支持画中画"); return false;
+  }
+  try{
+    if(!pipVideoEl){
+      const canvas = document.createElement("canvas");
+      canvas.width = 320; canvas.height = 320;
+      drawPipCanvas(canvas);
+      pipVideoEl = document.createElement("video");
+      pipVideoEl.muted = true; pipVideoEl.playsInline = true; pipVideoEl.loop = true;
+      pipVideoEl.srcObject = canvas.captureStream(1);
+      pipVideoEl.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+      document.body.appendChild(pipVideoEl);
+      pipVideoEl.addEventListener("leavepictureinpicture", ()=>{
+        keepAliveState.pip = "off"; renderKeepAliveStatus(); });
+      // 定时重绘保持小窗画面与流活跃
+      pipCanvasTimer = setInterval(()=>drawPipCanvas(canvas), 5000);
+    }
+    await pipVideoEl.play();
+    await pipVideoEl.requestPictureInPicture();
+    keepAliveState.pip = "on";
+  }catch(_){
+    // 浏览器通常要求用户手势触发画中画，自动开启多半被拒，如实说明
+    keepAliveState.pip = "blocked";
+    toast("画中画需手动开启：点下方按钮");
+  }
+  renderKeepAliveStatus();
+  return keepAliveState.pip === "on";
+}
+function stopPip(){
+  if(document.pictureInPictureElement){ document.exitPictureInPicture().catch(()=>{}); }
+  if(pipCanvasTimer){ clearInterval(pipCanvasTimer); pipCanvasTimer = null; }
+  keepAliveState.pip = "off"; renderKeepAliveStatus();
+}
+async function applyKeepAlive(){
+  const cfg = keepAliveConfig();
+  if(cfg.audio){ if(keepAliveState.audio !== "on") await startKeepAliveAudio(); }
+  else { stopKeepAliveAudio(); keepAliveState.audio = "off"; }
+  if(cfg.wakeLock){ if(keepAliveState.wakeLock !== "on") await startWakeLock(); }
+  else stopWakeLock();
+  if(!cfg.pip && keepAliveState.pip === "on") stopPip();
+  renderKeepAliveStatus();
+}
+document.addEventListener("visibilitychange", ()=>{
+  const cfg = keepAliveConfig();
+  if(document.visibilityState === "visible"){
+    if(cfg.wakeLock && keepAliveState.wakeLock !== "on") startWakeLock();
+    if(cfg.audio && keepAliveState.audio === "on" && keepAliveAudioEl && keepAliveAudioEl.paused)
+      startKeepAliveAudio();
+  }else{
+    // 离开应用时尝试画中画（多半被浏览器手势限制拒绝，状态如实显示）
+    if(cfg.pip && keepAliveState.pip !== "on") startPip();
+  }
+});
+/* 首次点按任意处时恢复被自动播放限制挡住的保活音频 */
+document.addEventListener("pointerdown", ()=>{
+  const cfg = keepAliveConfig();
+  if(cfg.audio && keepAliveState.audio === "blocked") startKeepAliveAudio();
+}, {passive:true});
+function setupKeepAliveCard(){
+  const page = $("#page-settings"); if(!page || $("#keepAliveCard")) return;
+  const card = document.createElement("div"); card.className = "card"; card.id = "keepAliveCard";
+  card.innerHTML = `<h3 class="card-title">后台保活</h3>
+    <p class="hint">网页应用无法使用前台服务，无法像原生应用那样常驻后台。以下手段可降低被系统回收的概率，效果因机型与浏览器而异；即使被回收，版块、滚动位置、输入草稿与未完成回复均会恢复。</p>
+    <label class="check-field"><input type="checkbox" id="keepAliveAudio"><span>静音音频循环</span></label>
+    <p class="hint">开启后播放无声音频，通知栏或锁屏出现播放器即表示生效。切至后台时流式回复与同步不易中断。耗电略有增加。</p>
+    <label class="check-field"><input type="checkbox" id="keepAliveWakeLock"><span>屏幕唤醒锁</span></label>
+    <p class="hint">仅前台有效：保持屏幕常亮，页面隐藏自动释放，返回自动重新申请。</p>
+    <label class="check-field"><input type="checkbox" id="keepAlivePip"><span>画中画小窗</span></label>
+    <p class="hint">离开应用时尝试缩小为悬浮小窗。浏览器通常要求手动触发，自动开启可能被拒绝，可点下方按钮手动开启。</p>
+    <div class="row"><button class="btn soft" id="keepAlivePipBtn">开启画中画</button>
+    <button class="btn soft hidden" id="keepAliveResume">恢复保活音频</button></div>
+    <p class="hint" id="keepAliveStatus">保活状态：检测中</p>
+    <h4 class="card-title">系统电池设置</h4>
+    <p class="hint">建议将本应用加入系统电池白名单（realme 参考路径）：设置 → 应用管理 → 找到浏览器或「我们的家」→ 耗电管理 → 允许后台运行，并关闭智能省电限制；在最近任务界面下拉应用卡片锁定。不同机型路径略有差异，以系统实际菜单为准。</p>`;
+  const panels = page.querySelectorAll(".settings-panel");
+  const about = [...panels].find(p=>p.dataset.panel==="about");
+  (about || page).appendChild(card);
+  const bind = (id, key, after) => {
+    const el = $(id); if(!el) return;
+    el.checked = S[key] === true;
+    el.onchange = async e=>{
+      S[key] = e.target.checked; await saveSettings();
+      if(after) await after(e.target.checked);
+      await applyKeepAlive();
+      logActivity("system", "后台保活设置已修改", key + " → " + (e.target.checked ? "开" : "关")).catch(()=>{});
+    };
+  };
+  bind("#keepAliveAudio", "keepAliveAudio");
+  bind("#keepAliveWakeLock", "keepAliveWakeLock");
+  bind("#keepAlivePip", "keepAlivePip", async on=>{ if(on) await startPip(); });
+  $("#keepAlivePipBtn").onclick = async ()=>{ S.keepAlivePip = true;
+    const el = $("#keepAlivePip"); if(el) el.checked = true;
+    await saveSettings(); await startPip(); };
+  $("#keepAliveResume").onclick = ()=>startKeepAliveAudio();
+  renderKeepAliveStatus();
+}
+
 /* ---------- 云同步与小后端 ----------
    后端为同一 Cloudflare Workers 项目的 /api。未绑定云端存储、未设置密码时
    优雅降级：本地功能不受影响，状态如实显示。同步不含密钥与私藏正文。 */
@@ -3813,6 +4027,7 @@ async function bootStep(name, fn, errors){
   await bootStep("动向版块", ()=>setupActivity(), errors);
   await bootStep("主动消息卡", ()=>setupProactiveCard(), errors);
   await bootStep("云同步卡", ()=>setupCloudCard(), errors);
+  await bootStep("后台保活", async ()=>{ setupKeepAliveCard(); await applyKeepAlive(); }, errors);
   await bootStep("模型拉取", ()=>setupModelFetchers(), errors);
   await bootStep("页面联动", ()=>bindLinkage(), errors);
   await bootStep("状态显示", ()=>{ renderReplyStyleBtn(); updateStatus(); renderMcpServers(); }, errors);
