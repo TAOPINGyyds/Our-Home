@@ -8,8 +8,8 @@
    密钥只存本机设置，导出与动向一律不带。 */
 (function (root) {
 
-const PLACES = ["dream", "summary", "growth", "embed", "chat"];
-const PLACE_LABEL = { dream: "做梦", summary: "摘要辅助", growth: "成长轨迹", embed: "向量接口", chat: "聊天" };
+const PLACES = ["dream", "summary", "growth", "embed", "chat", "vision"];
+const PLACE_LABEL = { dream: "做梦", summary: "摘要辅助", growth: "成长轨迹", embed: "向量接口", chat: "聊天", vision: "图片理解" };
 
 function normProfile(p, uidFn) {
   if (!p || typeof p !== "object") return null;
@@ -73,7 +73,12 @@ function resolveUse(S, place) {
     return { url: S.embedUrl || "", key: S.embedKey || "", model: S.embedModel || "",
       format: "openai", name: "现有向量接口", via: sel ? "stale" : "embed-fields" };
   }
-  if (place === "chat") {
+  if (place === "vision") {
+// 未选方案 = 主模型直读图片，不回退默认副模型，避免悄悄换模型读图
+if (sel && sel!== "__main__") { const p = byId(sel); if (p) return fromProfile(p, "profile");}
+return { url: "", key: "", model: "", format: "openai", name: "主模型直读", via: sel && sel!== "__main__"? "stale": "none"};
+}
+if (place === "chat") {
     if (sel) { const p = byId(sel); if (p) return fromProfile(p, "profile"); }
     const m = mainConfig(S, false); if (sel) m.via = "stale";
     return m;

@@ -101,7 +101,11 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
   showTokens:false, ombreConnType:"httpStream", ombreTools:[],
-  modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:""},
+  modelProfiles:[], defaultProfileId:"", profileUse:{dream:"",summary:"",growth:"",embed:"",chat:"",vision:""},
+ diyMeFontSize:0, diyYouFontSize:0, diyMeLineHeight:0, diyYouLineHeight:0,
+ diyMeBubbleRadius:-1, diyYouBubbleRadius:-1, diyMeBubbleMax:0, diyYouBubbleMax:0,
+ diyMeAvatarSize:0, diyYouAvatarSize:0, diyMeAvatarGap:-1, diyYouAvatarGap:-1,
+ diyMeBubbleColor:"", diyYouBubbleColor:"", diyMeTextColor:"", diyYouTextColor:"",
   cloudAutoSync:false, cloudPush:false, cloudVault:false, vapidPublicKey:"",
   keepAliveAudio:false, keepAliveWakeLock:false, keepAlivePip:false };
 let S = {...DEFAULTS};
@@ -161,7 +165,9 @@ const resolveUse = place => ProfileCore.resolveUse(S, place);
 function profileOptionsHTML(place){
   const use = ProfileCore.useOf(S), sel = use[place] || "";
   const aux = ["dream","summary","growth"].includes(place);
-  const head = aux
+  const head = place === "vision"
+? `<option value="" ${sel===""?"selected":""}>主模型直读（未选方案）</option>`
+: aux
     ? `<option value="" ${sel===""?"selected":""}>默认副模型</option><option value="__main__" ${sel==="__main__"?"selected":""}>主模型（当前网关）</option>`
     : place === "embed"
       ? `<option value="" ${sel===""?"selected":""}>现有向量接口</option>`
@@ -184,6 +190,25 @@ function applyAppearance(){
   st.setProperty("--diy-msg-pad",(Number(S.diyMsgPadding)||16)+"px");
   st.setProperty("--diy-avatar-gap",(Number(S.diyAvatarGap)||10)+"px");
   st.setProperty("--diy-bubble-max",(Number(S.diyBubbleMax)||84)+"%");
+// 本人 / 对方分别可调：0 或 -1 表示跟随全局
+const per = (key, fallback) => { const v = Number(S[key]); return (isFinite(v) && v > 0)? v: fallback;};
+const per0 = (key, fallback) => { const v = Number(S[key]); return (isFinite(v) && v >= 0)? v: fallback;};
+st.setProperty("--diy-me-font-size", per("diyMeFontSize", Number(S.diyFontSize)||15)+"px");
+st.setProperty("--diy-you-font-size", per("diyYouFontSize", Number(S.diyFontSize)||15)+"px");
+st.setProperty("--diy-me-line-height", per("diyMeLineHeight", Number(S.diyLineHeight)||1.65));
+st.setProperty("--diy-you-line-height", per("diyYouLineHeight", Number(S.diyLineHeight)||1.65));
+st.setProperty("--diy-me-radius", per0("diyMeBubbleRadius", Number(S.diyBubbleRadius)||18)+"px");
+st.setProperty("--diy-you-radius", per0("diyYouBubbleRadius", Number(S.diyBubbleRadius)||18)+"px");
+st.setProperty("--diy-me-bubble-max", per("diyMeBubbleMax", Number(S.diyBubbleMax)||84)+"%");
+st.setProperty("--diy-you-bubble-max", per("diyYouBubbleMax", Number(S.diyBubbleMax)||84)+"%");
+st.setProperty("--diy-me-avatar-size", per("diyMeAvatarSize", Number(S.diyAvatarSize)||32)+"px");
+st.setProperty("--diy-you-avatar-size", per("diyYouAvatarSize", Number(S.diyAvatarSize)||32)+"px");
+st.setProperty("--diy-me-avatar-gap", per0("diyMeAvatarGap", Number(S.diyAvatarGap)||10)+"px");
+st.setProperty("--diy-you-avatar-gap", per0("diyYouAvatarGap", Number(S.diyAvatarGap)||10)+"px");
+if(S.diyMeBubbleColor) st.setProperty("--diy-me-bubble-bg", S.diyMeBubbleColor); else st.removeProperty("--diy-me-bubble-bg");
+if(S.diyYouBubbleColor) st.setProperty("--diy-you-bubble-bg", S.diyYouBubbleColor); else st.removeProperty("--diy-you-bubble-bg");
+if(S.diyMeTextColor) st.setProperty("--diy-me-text", S.diyMeTextColor); else st.removeProperty("--diy-me-text");
+if(S.diyYouTextColor) st.setProperty("--diy-you-text", S.diyYouTextColor); else st.removeProperty("--diy-you-text");
   st.setProperty("--diy-font",S.diyFont==="serif"?"var(--serif)":S.diyFont==="round"?"'Yuanti SC','PingFang SC',sans-serif":"var(--sans)");
   if(S.diyAccent){st.setProperty("--accent",S.diyAccent);st.setProperty("--accent-deep",S.diyAccent);}else{st.removeProperty("--accent");st.setProperty("--accent-deep");}
   if(S.diyDrawerAccent) st.setProperty("--drawer-accent",S.diyDrawerAccent); else st.removeProperty("--drawer-accent");
@@ -640,11 +665,34 @@ $("#fileInput").onchange = e => {
   for(const f of files){
     if(pendingAttach.length >= 6){ toast("附件上限为 6 个"); break; }
     if(f.size > 12*1024*1024){ toast("「"+f.name+"」超过 12MB，无法本地存储"); continue; }
-    const r = new FileReader();
-    r.onload = () => { pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
-    r.readAsDataURL(f);
+    if(f.type.startsWith("image/") && f.type !== "image/gif"){
+      compressImageFile(f).then(data=>{
+        pendingAttach.push({type:"image/jpeg", name:f.name, data}); renderAttachPreview();
+      }).catch(()=>{ const r=new FileReader();
+        r.onload=()=>{ pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
+        r.readAsDataURL(f); });
+    }else{
+      const r = new FileReader();
+      r.onload = () => { pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
+      r.readAsDataURL(f);
+    }
   }
 };
+async function compressImageFile(file){
+  const url = URL.createObjectURL(file);
+  try{
+    const img = new Image();
+    await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
+    const scale = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth*scale));
+    c.height = Math.max(1, Math.round(img.naturalHeight*scale));
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", .88);
+  }finally{ URL.revokeObjectURL(url); }
+}
 function renderAttachPreview(){
   const p=$("#attachPreview");
   if(!pendingAttach.length){ p.classList.add("hidden"); p.innerHTML=""; syncComposer(); return; }
@@ -718,12 +766,15 @@ async function sendUser(text, media){
   messages.push(m); await dbPut("messages", m); renderMessages(); scrollChat(true);
   await replyFromYou();
 }
-function historyForApi(recall, beforeIdx){
+function historyForApi(recall, beforeIdx, format){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
-  const hist = scope.slice(-40).map(m=>({
+  const recent = scope.slice(-40);
+  let lastImgIdx = -1;
+  recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i; });
+  const hist = recent.map((m,i)=>({
     role: m.role==="you" ? "assistant" : "user",
-    content: m.text || (m.media ? "[发了附件]" : "") }))
-    .filter(m=>m.content);
+    content: ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx}) }))
+    .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
   if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
@@ -740,6 +791,42 @@ function historyForApi(recall, beforeIdx){
 }
 /* opts.target 有值 = 重说这一条：新版追加进 versions，旧版保留可切回；
    上下文只取这条之前的对话；失败则旧版原样保留。 */
+/* 图片理解副模型：选了方案才先读图生成描述喂主模型；未选主模型直读原图。
+   描述缓存回消息本身，同一张图不重复读。失败回退原图直读并明说。 */
+async function describeLatestImage(beforeIdx){
+  const cfg = resolveUse("vision");
+  if(!cfg.url) return;
+  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+  const m = [...scope].reverse().find(x=>x.role!=="you" && ChatCore.imageMedia(x).length);
+  if(!m || m.visionDesc) return;
+  const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
+  const isAnthropic = cfg.format === "anthropic";
+  const prompt = "请仔细读取图片内容：画面主体、文字（逐字转录）、细节与氛围。用中文简洁完整地描述，供另一个模型据此与用户聊天。不要寒暄。";
+  const headers = {"Content-Type":"application/json"};
+  let url, payload;
+  if(isAnthropic){
+    if(cfg.key) headers["x-api-key"] = cfg.key;
+    headers["anthropic-version"] = "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+    url = base + "/v1/messages";
+    payload = {model:cfg.model||"default", max_tokens:1500,
+      messages:[{role:"user", content:ChatCore.buildMessageContent({text:prompt, media:m.media}, "anthropic", {includeImages:true})}]};
+  }else{
+    if(cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
+    url = base + "/v1/chat/completions";
+    payload = {model:cfg.model||"default",
+      messages:[{role:"user", content:ChatCore.buildMessageContent({text:prompt, media:m.media}, "openai", {includeImages:true})}]};
+  }
+  const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
+  if(!resp.ok) throw new Error("图片理解返回 " + resp.status);
+  const j = await resp.json();
+  const desc = isAnthropic ? (j.content||[]).map(c=>c.text||"").join("").trim()
+    : String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || "").trim();
+  if(!desc) throw new Error("图片理解未返回描述");
+  m.visionDesc = desc; m.visionBy = cfg.name || "";
+  await dbPut("messages", m);
+  logActivity("system","图片理解已读取","方案「"+(cfg.name||"")+"」已生成图片描述，主模型据此回复。").catch(()=>{});
+}
 async function replyFromYou(opts){
   if(sending) return; sending = true; syncComposer();
   const toolDepth = (opts && opts.toolDepth) || 0;
@@ -750,6 +837,8 @@ async function replyFromYou(opts){
   draft.streaming = true;
   let recall = {selected:[], diag:{}, injection:""};
   try{ recall = await recallMemories(beforeIdx); }catch(_){}
+  try{ await describeLatestImage(beforeIdx); }
+  catch(e){ toast("图片理解失败，已改由主模型直读原图"); logActivity("system","图片理解失败", friendlyError(e)+" 已回退主模型直读原图。").catch(()=>{}); }
   if(!target){
     draft.recalled = recall.selected; draft.recallDiag = recall.diag;
     messages.push(draft);
@@ -936,11 +1025,11 @@ async function streamFromGateway(recalled, onText, beforeIdx){
     if(cfg.key) headers["x-api-key"] = cfg.key;
     headers["anthropic-version"] = "2023-06-01";
     headers["anthropic-dangerous-direct-browser-access"] = "true";
-    payload = {model:cfg.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx)};
+    payload = {model:cfg.model||"claude-opus-4-6", max_tokens:4096, stream:true, messages:historyForApi(recalled, beforeIdx, "anthropic")};
   }else{
     if(cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
     payload = {model:cfg.model||"default", stream:true, stream_options:{include_usage:true},
-      messages:historyForApi(recalled, beforeIdx)};
+      messages:historyForApi(recalled, beforeIdx, "openai")};
   }
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
@@ -2566,14 +2655,43 @@ function setupSettingsLayout(){
   // DIY 外观卡
   const diy=document.createElement("div"); diy.className="card";
   diy.innerHTML=`<h3 class="card-title">外观参数</h3>
-    ${rangeField("diyFontSize","字号",13,18,.5,"px")}
-    ${rangeField("diyLineHeight","行高",1.4,2,.05,"")}
-    ${rangeField("diyBubbleRadius","气泡圆角",6,28,1,"px")}
-    ${rangeField("diyMsgGap","消息间距",10,36,1,"px")}
-    ${rangeField("diyAvatarSize","头像大小",24,48,1,"px")}
-    ${rangeField("diyMsgPadding","消息左右边距",8,28,1,"px")}
-    ${rangeField("diyAvatarGap","头像与气泡间距",4,20,1,"px")}
-    ${rangeField("diyBubbleMax","气泡最大宽度",60,100,1,"%")}
+    <div class="diy-preview" id="diyPreview" aria-label="外观预览">
+      <div class="msg you"><span class="avatar serif">幽</span><div class="msg-main">
+        <div class="body bubbles"><div class="bubble">预览：这是幽的气泡，拖动下方滑杆立即变化。</div></div></div></div>
+      <div class="msg me"><span class="avatar serif">七</span><div class="msg-main">
+        <div class="body">预览：这是你的气泡。</div></div></div>
+    </div>
+    <p class="hint">全局参数</p>
+    ${rangeField("diyFontSize","字号",12,24,.5,"px")}
+    ${rangeField("diyLineHeight","行高",1.2,2.4,.05,"")}
+    ${rangeField("diyBubbleRadius","气泡圆角",0,40,1,"px")}
+    ${rangeField("diyMsgGap","消息间距",0,64,1,"px")}
+    ${rangeField("diyAvatarSize","头像大小",20,72,1,"px")}
+    ${rangeField("diyMsgPadding","消息左右边距",0,48,1,"px")}
+    ${rangeField("diyAvatarGap","头像与气泡间距",0,32,1,"px")}
+    ${rangeField("diyBubbleMax","气泡最大宽度",40,100,1,"%")}
+    <p class="hint">本人单独参数（滑至最左为跟随全局）</p>
+    ${rangeField("diyMeFontSize","本人字号",0,24,.5,"px")}
+    ${rangeField("diyMeLineHeight","本人行高",0,2.4,.05,"")}
+    ${rangeField("diyMeBubbleRadius","本人气泡圆角",-1,40,1,"px")}
+    ${rangeField("diyMeBubbleMax","本人气泡最大宽度",0,100,1,"%")}
+    ${rangeField("diyMeAvatarSize","本人头像大小",0,72,1,"px")}
+    ${rangeField("diyMeAvatarGap","本人头像与气泡间距",-1,32,1,"px")}
+    <label class="field"><span>本人气泡颜色</span><div class="row">
+      <input type="color" id="diyMeBubbleColorPick"><button class="btn soft" id="diyMeBubbleColorReset">跟随风格</button></div></label>
+    <label class="field"><span>本人文字颜色</span><div class="row">
+      <input type="color" id="diyMeTextColorPick"><button class="btn soft" id="diyMeTextColorReset">跟随风格</button></div></label>
+    <p class="hint">对方单独参数（滑至最左为跟随全局）</p>
+    ${rangeField("diyYouFontSize","对方字号",0,24,.5,"px")}
+    ${rangeField("diyYouLineHeight","对方行高",0,2.4,.05,"")}
+    ${rangeField("diyYouBubbleRadius","对方气泡圆角",-1,40,1,"px")}
+    ${rangeField("diyYouBubbleMax","对方气泡最大宽度",0,100,1,"%")}
+    ${rangeField("diyYouAvatarSize","对方头像大小",0,72,1,"px")}
+    ${rangeField("diyYouAvatarGap","对方头像与气泡间距",-1,32,1,"px")}
+    <label class="field"><span>对方气泡颜色</span><div class="row">
+      <input type="color" id="diyYouBubbleColorPick"><button class="btn soft" id="diyYouBubbleColorReset">跟随风格</button></div></label>
+    <label class="field"><span>对方文字颜色</span><div class="row">
+      <input type="color" id="diyYouTextColorPick"><button class="btn soft" id="diyYouTextColorReset">跟随风格</button></div></label>
     <label class="field"><span>本人消息对齐</span><select id="myAlign">
       <option value="right">靠右</option><option value="left">靠左</option></select></label>
     <label class="field"><span>时间位置</span><select id="timePos">
@@ -2664,13 +2782,13 @@ function setupSettingsLayout(){
   // 模型方案卡（API 设置）：副模型总接口，密钥仅存本机
   const prof=document.createElement("div"); prof.className="card";
   prof.innerHTML=`<h3 class="card-title">模型方案</h3>
-    <p class="hint">副模型在此统一管理：做梦、摘要辅助、成长轨迹、向量接口与聊天均可选择方案。密钥仅存于本机，掩码显示，不进入备份导出。</p>
+    <p class="hint">副模型在此统一管理：做梦、摘要辅助、成长轨迹、向量接口、聊天与图片理解均可选择方案。密钥仅存于本机，掩码显示，不进入备份导出。</p>
     <label class="field"><span>默认副模型</span><select id="defaultProfileSel"></select>
       <p class="hint">做梦、摘要辅助与成长轨迹未单独选择方案时使用。</p></label>
     <div id="profileList" class="list tight"></div>
     <label class="field"><span>方案名称</span><input id="profName" placeholder="如 便宜副模型"></label>
     <label class="field"><span>用途</span><select id="profKind">
-      <option value="chat">对话模型（做梦 / 摘要 / 成长 / 聊天）</option>
+      <option value="chat">对话模型（做梦 / 摘要 / 成长 / 聊天 / 图片理解）</option>
       <option value="embed">向量模型（向量接口）</option></select></label>
     <label class="field"><span>接口地址</span><input id="profUrl" placeholder="接口地址，不含 /v1"></label>
     <label class="field"><span>密钥</span><input id="profKey" type="password" autocomplete="off" placeholder="保存后仅显示后 4 位"></label>
@@ -2734,7 +2852,7 @@ function numField(key,label,min,max,desc,step=1){
 let editingProfileId = "";
 function refreshProfileSelects(){
   const map = {profileUseDream:"dream", profileUseSummary:"summary", profileUseGrowth:"growth",
-    profileUseEmbed:"embed", profileUseChat:"chat"};
+    profileUseEmbed:"embed", profileUseChat:"chat", profileUseVision:"vision"};
   for(const [id,place] of Object.entries(map)){
     const el = $("#"+id); if(!el) continue;
     el.innerHTML = profileOptionsHTML(place);
@@ -2888,10 +3006,23 @@ function bindOmbreSettings(){
   renderOmbreStatus(); renderOmbreSyncState();
 }
 function bindDiy(){
-  for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize","diyMsgPadding","diyAvatarGap","diyBubbleMax"]){
+  const diyKeys=["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize","diyMsgPadding","diyAvatarGap","diyBubbleMax",
+    "diyMeFontSize","diyMeLineHeight","diyMeBubbleRadius","diyMeBubbleMax","diyMeAvatarSize","diyMeAvatarGap",
+    "diyYouFontSize","diyYouLineHeight","diyYouBubbleRadius","diyYouBubbleMax","diyYouAvatarSize","diyYouAvatarGap"];
+  for(const key of diyKeys){
     const el=$("#diy-"+key), out=$("#diy-"+key+"-out"); if(!el)continue;
-    el.value=S[key]; out.textContent=S[key];
-    el.oninput=async()=>{ S[key]=Number(el.value); out.textContent=el.value; applyAppearance(); await saveSettings(); };
+    const follow = /^(diyMe|diyYou)/.test(key);
+    el.value = S[key] == null ? el.min : S[key];
+    out.textContent = follow && Number(el.value) <= Number(el.min) ? "跟随全局" : el.value;
+    el.oninput=async()=>{ S[key]=Number(el.value);
+      out.textContent = follow && Number(el.value) <= Number(el.min) ? "跟随全局" : el.value;
+      applyAppearance(); await saveSettings(); };
+  }
+  for(const key of ["diyMeBubbleColor","diyMeTextColor","diyYouBubbleColor","diyYouTextColor"]){
+    const pick=$("#"+key+"Pick"), reset=$("#"+key+"Reset"); if(!pick) continue;
+    pick.value = S[key] || "#bf6b45";
+    pick.oninput=async()=>{ S[key]=pick.value; applyAppearance(); await saveSettings(); };
+    if(reset) reset.onclick=async()=>{ S[key]=""; applyAppearance(); await saveSettings(); };
   }
   const font=$("#diyFont"), bubble=$("#diyBubble");
   font.value=S.diyFont||"system"; bubble.value=S.diyBubble||"theme";
@@ -3397,7 +3528,7 @@ return {title:you+"改了设置", detail:k+" → "+v, line:you+"把"+k+"改成�
 }
 case "切换方案": {
 const placeMap = {"做梦":"dream","摘要":"summary","摘要辅助":"summary","成长":"growth","成长轨迹":"growth",
-  "向量":"embed","向量接口":"embed","聊天":"chat"};
+  "向量":"embed","向量接口":"embed","聊天":"chat","图片理解":"vision","读图":"vision"};
 const target = String(a[1]||"").trim();
 if(a[0]==="默认副模型" || a[0]==="默认"){
   if(target==="主模型" || target==="无" || target==="默认"){
@@ -3413,10 +3544,10 @@ if(a[0]==="默认副模型" || a[0]==="默认"){
   return {title:you+"改了默认副模型", detail:p.name, line:you+"把默认副模型换成了「"+p.name+"」。"};
 }
 const place = placeMap[a[0]];
-if(!place) throw new Error("用途不认识（可切换：做梦/摘要辅助/成长轨迹/向量接口/聊天/默认副模型）");
+if(!place) throw new Error("用途不认识（可切换：做梦/摘要辅助/成长轨迹/向量接口/聊天/图片理解/默认副模型）");
 const label = ProfileCore.PLACE_LABEL[place];
 if(target==="主模型"){
-  if(place==="chat" || place==="embed") ProfileCore.useOf(S)[place] = "";
+  if(place==="chat" || place==="embed" || place==="vision") ProfileCore.useOf(S)[place] = "";
   else ProfileCore.useOf(S)[place] = "__main__";
   await saveSettings(); refreshProfileSelects(); updateStatus();
   return {title:you+"切换了"+label+"方案", detail:"主模型", line:you+"把"+label+"改回了主模型。"};

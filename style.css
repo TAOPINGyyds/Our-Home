@@ -1070,3 +1070,33 @@ html[data-show-avatar="0"] .fold-tool.system-line{ margin-left:0; }
 /* 图片头像（尤其透明底 PNG/WebP）：容器不垫底色圆，透明处透出页面背景 */
 .avatar:has(> .avatar-img){ background:transparent; border-color:transparent; }
 .avatar .avatar-img{ border-radius:50%; background:transparent; }
+
+/* ---------- 本人 / 对方分别外观 + 设置内实时预览 ---------- */
+.msg.me{ gap:var(--diy-me-avatar-gap,10px); }
+.msg.you{ gap:var(--diy-you-avatar-gap,10px); }
+.msg.me .avatar{ width:var(--diy-me-avatar-size,32px); height:var(--diy-me-avatar-size,32px); }
+.msg.you .avatar{ width:var(--diy-you-avatar-size,32px); height:var(--diy-you-avatar-size,32px); }
+.msg.me .body{ font-size:var(--diy-me-font-size,15px); line-height:var(--diy-me-line-height,1.65);
+  max-width:var(--diy-me-bubble-max,84%);
+  border-radius:var(--diy-me-radius,18px) var(--diy-me-radius,18px) 6px var(--diy-me-radius,18px); }
+.msg.you .body{ font-size:var(--diy-you-font-size,15px); line-height:var(--diy-you-line-height,1.65); }
+.msg.you .bubble{ font-size:var(--diy-you-font-size,15px); line-height:var(--diy-you-line-height,1.65);
+  max-width:var(--diy-you-bubble-max,84%);
+  border-radius:6px var(--diy-you-radius,18px) var(--diy-you-radius,18px) var(--diy-you-radius,18px); }
+html[data-bubble="capsule"] .msg.you .bubble{ border-radius:var(--diy-you-radius,18px) var(--diy-you-radius,18px) var(--diy-you-radius,18px) 6px; }
+html[data-bubble="soft"] .msg.you .body, html[data-bubble="capsule"] .msg.you .body{
+  max-width:var(--diy-you-bubble-max,84%);
+  border-radius:6px var(--diy-you-radius,18px) var(--diy-you-radius,18px) var(--diy-you-radius,18px); }
+.msg.me .body{ background:var(--diy-me-bubble-bg, var(--user-bg)); color:var(--diy-me-text, var(--user-ink)); }
+.msg.you .bubble{ background:var(--diy-you-bubble-bg, var(--surface-2)); color:var(--diy-you-text, inherit); }
+html[data-bubble="soft"] .msg.you .body, html[data-bubble="capsule"] .msg.you .body{
+  background:var(--diy-you-bubble-bg, var(--surface-2)); color:var(--diy-you-text, inherit); }
+html[data-bubble="plain"] .msg.me .body, html[data-bubble="plain"] .msg.you .bubble,
+html[data-bubble="plain"] .msg.you .body{ background:transparent; }
+.msg.you .body:not(.bubbles){ color:var(--diy-you-text, inherit); }
+#msgList{ padding-left:var(--diy-msg-pad,16px); padding-right:var(--diy-msg-pad,16px); }
+.diy-preview{ border:1px solid var(--line-soft); border-radius:16px; padding:16px 14px 4px;
+  margin:6px 0 14px; background:var(--bg); overflow:hidden; }
+.diy-preview .msg{ margin-bottom:14px; }
+.diy-preview .avatar{ display:flex; align-items:center; justify-content:center; border-radius:50%;
+  background:var(--surface-2); border:1px solid var(--line-soft); flex:none; }

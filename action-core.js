@@ -151,7 +151,7 @@ const names = (profiles && profiles.names) || [];
 if (!names.length) return "";
 return "副模型方案有：" + names.join("、")
 + (profiles.defaultName? "（当前默认副模型：" + profiles.defaultName + "）": "")
-+ "。你可以选择副模型：[[动作:切换方案|做梦|方案名]]（用途:做梦/摘要辅助/成长轨迹/向量接口/聊天/默认副模型；方案名填上面列出的，或填「主模型」回到主模型、「默认」回到默认副模型）。密钥你看不到也改不了。";
++ "。你可以选择副模型：[[动作:切换方案|做梦|方案名]]（用途:做梦/摘要辅助/成长轨迹/向量接口/聊天/图片理解/默认副模型；方案名填上面列出的，或填「主模型」回到主模型、「默认」回到默认副模型）。密钥你看不到也改不了。";
 }
 /* 能力清单：注入系统提示，简短。钥匙不在清单里。 */
 function capabilityText(nameYou, nameMe, proactive, mcpServers, profiles) {

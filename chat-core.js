@@ -335,7 +335,36 @@ function mergeSettings(defaults, local, db){
   return out;
 }
 
-const api = {mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+/* ---------- 图片进请求 ----------
+历史里只把最近一条带图消息的原图塞进请求（旧图以文字占位），
+避免每轮重发全部 base64。visionDesc 存在时主模型只读描述。 */
+function mediaList(m){ return!m ||!m.media? []: (Array.isArray(m.media)? m.media: [m.media]);}
+function imageMedia(m){ return mediaList(m).filter(a => a && String(a.type||"").startsWith("image") && a.data);}
+function parseDataUrl(data){
+const m = String(data||"").match(/^data:([^;,]+);base64,([\s\S]+)$/);
+return m? {mediaType:m[1], base64:m[2]}: null;
+}
+function buildMessageContent(m, format, opts){
+opts = opts || {};
+const imgs = imageMedia(m);
+const hasVideo = mediaList(m).some(a => String(a.type||"").startsWith("video"));
+let text = String(m.text || "");
+if (m.visionDesc) text = (text? text + "\n": "") + "【图片内容 · 图片理解模型读取】" + m.visionDesc;
+else if (imgs.length &&!opts.includeImages) text = (text? text + "\n": "") + "[图片]";
+if (hasVideo) text = (text? text + "\n": "") + "[视频]";
+if (!opts.includeImages ||!imgs.length || m.visionDesc) return text;
+if (format === "anthropic") {
+const parts = imgs.map(a => { const p = parseDataUrl(a.data);
+return p? {type:"image", source:{type:"base64", media_type:p.mediaType, data:p.base64}}
+: {type:"image", source:{type:"url", url:a.data}};});
+parts.push({type:"text", text: text || "请看这张图片。"});
+return parts;
+}
+const parts = [{type:"text", text: text || "请看这张图片。"}];
+for (const a of imgs) parts.push({type:"image_url", image_url:{url:a.data}});
+return parts;
+}
+const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;

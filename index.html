@@ -288,6 +288,10 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
         <select id="profileUseChat"></select>
         <p class="hint">不选时使用上方网关设置；选择方案后，聊天改用该方案的地址、密钥与模型。</p>
       </label>
+      <label class="field"><span>图片理解方案（可选）</span>
+        <select id="profileUseVision"></select>
+        <p class="hint">未选择时由主模型直接读取图片；选择方案后，发图先由该方案读取并生成描述，再交主模型回复。方案在「模型方案」中管理。</p>
+      </label>
       <label class="field"><span>接口格式</span>
         <select id="setFormat">
           <option value="openai">OpenAI 兼容（/v1/chat/completions）</option>
