@@ -177,7 +177,7 @@ async function setAvatar(who, file){
   if(who==="you") S.avatarYou = c.toDataURL("image/jpeg", .85); else S.avatarMe = c.toDataURL("image/jpeg", .85);
   await saveSettings(); renderAvatars(); renderMessages();
   const pa=$("#profileAvatar"); if(pa) pa.innerHTML = avatarHTML(who);
-  toast("头像换好了，只存在这台设备上");
+  toast("头像已更新，仅存于本机");
 }
 /* 键盘弹起时让输入区跟着走 */
 function fitViewport(){
@@ -451,12 +451,12 @@ function openMsgMenu(m){
   });
 }
 async function copyText(text){
-  try{ await navigator.clipboard.writeText(text); toast("复制好了"); }
+  try{ await navigator.clipboard.writeText(text); toast("已复制"); }
   catch(_){
     const ta = document.createElement("textarea");
     ta.value = text; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand("copy"); toast("复制好了"); }
-    catch(__){ toast("复制不了，长按文字手动选吧"); }
+    try{ document.execCommand("copy"); toast("已复制"); }
+    catch(__){ toast("复制失败，请长按手动选择"); }
     ta.remove();
   }
 }
@@ -509,6 +509,10 @@ async function doMsgAction(act, m){
 }
 /* 应用内编辑器：底部弹层，不用浏览器原生弹窗 */
 function openMsgEditor(m, mode){
+  try{ openMsgEditorInner(m, mode); }
+  catch(e){ console.warn("编辑器打开失败", e); toast("编辑器打开失败，消息未改动"); }
+}
+function openMsgEditorInner(m, mode){
   const idx = messages.indexOf(m);
   const after = messages.length - idx - 1;
   showModal(`<h3>${mode==="save"?"仅修改保存":"编辑重发"}</h3>
@@ -522,11 +526,13 @@ function openMsgEditor(m, mode){
       <button class="btn soft" id="editCancel">取消</button>
     </div>`);
   const ta = $("#editText");
-  setTimeout(()=>{ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
+  if(!ta) throw new Error("editText missing");
+  setTimeout(()=>{ try{ ta.focus({preventScroll:true});
+    ta.setSelectionRange(ta.value.length, ta.value.length); }catch(_){} }, 260);
   $("#editCancel").onclick = closeModal;
   $("#editConfirm").onclick = async ()=>{
     const text = ta.value.trim();
-    if(!text){ toast("内容是空的"); return; }
+    if(!text){ toast("内容为空"); return; }
     closeModal();
     if(mode === "save"){
       const old = m.text;
@@ -535,7 +541,7 @@ function openMsgEditor(m, mode){
       const voided = await supersedeChunksForMessages([m.id], "edited-save:" + m.id);
       renderMessages(); renderPalace();
       logActivity("action","你改了自己的一条消息","仅修改保存，没重发"+(voided?"；含旧话的记忆碎片作废 "+voided+" 块":"")).catch(()=>{});
-      toast("改好了，没有重发");
+      toast("已保存，未重发");
       return;
     }
     if(after > 0 && !confirm(`改完后，后面的 ${after} 条对话会作废清掉，继续吗？`)) return;
@@ -570,8 +576,8 @@ function showMsgInfo(m){
 $("#fileInput").onchange = e => {
   const files = [...e.target.files]; e.target.value="";
   for(const f of files){
-    if(pendingAttach.length >= 6){ toast("一次最多带 6 个附件"); break; }
-    if(f.size > 12*1024*1024){ toast("「"+f.name+"」太大了（超过 12MB），本地存不下"); continue; }
+    if(pendingAttach.length >= 6){ toast("附件上限为 6 个"); break; }
+    if(f.size > 12*1024*1024){ toast("「"+f.name+"」超过 12MB，无法本地存储"); continue; }
     const r = new FileReader();
     r.onload = () => { pendingAttach.push({type:f.type, name:f.name, data:r.result}); renderAttachPreview(); };
     r.readAsDataURL(f);
@@ -743,7 +749,7 @@ async function replyFromYou(opts){
     }catch(_){/* 写回失败不影响聊天，本地数据都在 */}
   }catch(err){
     failed = true;
-    if(target){ ChatCore.applyVersion(draft); toast("重说没成，旧版还在：" + friendlyError(err)); }
+    if(target){ ChatCore.applyVersion(draft); toast("重说失败，旧版保留：" + friendlyError(err)); }
     else { draft.text = friendlyError(err); ChatCore.ensureVersions(draft); }
   }
   draft.streaming = false;
@@ -899,11 +905,11 @@ async function speak(text){
 }
 $("#micBtn").onclick = () => {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!Rec){ toast("这个浏览器不支持语音输入，换 Chrome 试试"); return; }
+  if(!Rec){ toast("当前浏览器不支持语音输入"); return; }
   const r = new Rec(); r.lang = "zh-CN"; r.interimResults = true;
   r.onresult = e => { $("#inputBox").value = [...e.results].map(x=>x[0].transcript).join(""); autoGrowInput(); syncComposer(); };
-  r.onerror = () => toast("没听清，再试一次");
-  r.start(); toast("在听，你说吧…");
+  r.onerror = () => toast("未识别，请重试");
+  r.start(); toast("语音输入中…");
 };
 
 /* ---------- 记忆 ---------- */
@@ -1030,7 +1036,7 @@ createdAt:Date.now(), textHash:c.chunkId}));
 for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
 if(novel.length && embedConfigured()){
 try{ await embedChunks(novel);}
-catch(e){ toast("碎片存好了，但向量化失败：" + friendlyError(e));}
+catch(e){ toast("碎片已保存，但向量化失败：" + friendlyError(e));}
 }
 memState.ingestCursorMsgId = fresh[fresh.length-1].id;
 memState.ingestCursorTs = fresh[fresh.length-1].ts;
@@ -1041,7 +1047,7 @@ return {added:novel.length, held:0};
 }finally{ ingesting = false;}
 }
 async function backfillHistory(){
-toast("正在把已有聊天记录织进记忆碎片…");
+toast("正在将历史记录写入记忆碎片…");
 memState.ingestCursorMsgId = ""; memState.ingestCursorTs = 0;
 await saveMemState();
 // 分批400条、保留6条重叠上下文
@@ -1067,9 +1073,9 @@ await capacityCleanup(); renderPalace();
 toast(added? `补织完成，新增 ${added} 块记忆碎片`: "没有新的碎片可补织");
 }
 async function embedMissing(){
-if(!embedConfigured()){ toast("先在设置里填向量接口地址、钥匙和模型"); return;}
+if(!embedConfigured()){ toast("请先在设置中填写向量接口地址、密钥与模型"); return;}
 const missing = chunks.filter(c=>!c.vec);
-if(!missing.length){ toast("所有碎片都已经向量化了"); return;}
+if(!missing.length){ toast("全部碎片已向量化"); return;}
 toast(`正在给 ${missing.length} 块碎片向量化…`);
 try{ const n = await embedChunks(missing); renderPalace(); toast(`向量化完成：${n} 块`);}
 catch(e){ toast("向量化失败：" + friendlyError(e));}
@@ -1176,14 +1182,14 @@ return first.replace(/^[^：]{1,8}：/,"").slice(0,36);
 let dreaming = false;
 async function dreamConsolidate(manual){
 if(dreaming) return;
-if(!S.gatewayUrl){ if(manual) toast("做梦需要模型：先在设置里连上网关。没有模型我不假装做梦。"); return;}
+if(!S.gatewayUrl){ if(manual) toast("做梦需要模型，请先连接网关"); return;}
 const depth = S.dreamDepth === "deep"? "deep": "light";
 const maxChunks = depth==="deep"? 60: 24, maxChars = depth==="deep"? 16000: 8000;
 const material = unconsolidatedChunks()
 .sort((a,b)=>(a.tsStart||0)-(b.tsStart||0)).slice(0, maxChunks);
 let chars = 0; const picked = [];
 for(const c of material){ if(chars + c.text.length > maxChars && picked.length>=3) break; picked.push(c); chars += c.text.length;}
-if(picked.length < 3){ if(manual) toast("未固化的碎片还太少（少于3块），多聊聊再做梦"); return;}
+if(picked.length < 3){ if(manual) toast("未固化碎片不足 3 块，暂不执行做梦"); return;}
 dreaming = true;
 if($("#pipelineHint")) $("#pipelineHint").textContent = `幽在做梦整理 ${picked.length} 块碎片…`;
 try{
@@ -1245,13 +1251,13 @@ dreamLogs = dreamLogs.slice(0,30);
 renderPalace();
 logActivity("system","幽做了一次梦", log.note);
 if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦完成：" + log.note;
-if(manual) toast("做梦整理完成");
+if(manual) toast("做梦完成");
 if(S.ombreWriteCards !== false && dreamAdded.length)
 enqueueOmbreCandidates(dreamAdded.map(m=>OC.cardCandidate(m)).filter(Boolean))
   .then(()=>processOmbreQueue(false)).catch(()=>{});
 }catch(e){
 if($("#pipelineHint")) $("#pipelineHint").textContent = "做梦失败：" + friendlyError(e) + " 碎片还在，没丢。";
-if(manual) toast("做梦失败，碎片还在");
+if(manual) toast("做梦失败，碎片保留");
 }finally{ dreaming = false;}
 }
 async function maybeAutoDream(){
@@ -1287,10 +1293,10 @@ return isAnthropic? (j.content||[]).map(c=>c.text||"").join(""): (j.choices?.[0]
 let organizing = false;
 async function organizeMemory(manual){
 if(organizing) return;
-if(S.summaryAux === false){ if(manual) toast("摘要辅助层已在设置里关闭"); return;}
-if(!S.gatewayUrl){ if(manual) toast("摘要整理需要模型：先连网关。向量碎片不受影响。"); return;}
+if(S.summaryAux === false){ if(manual) toast("摘要辅助层已关闭"); return;}
+if(!S.gatewayUrl){ if(manual) toast("摘要整理需要模型，请先连接网关"); return;}
 const batch = pendingMessages();
-if(batch.length < 6){ if(manual) toast("新对话还太少，攒一攒再整理摘要"); return;}
+if(batch.length < 6){ if(manual) toast("新对话不足，暂不整理摘要"); return;}
 organizing = true;
 try{
 const convo = batch.map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))+"："+m.text).join("\n");
@@ -1325,7 +1331,7 @@ await saveMemState(); renderPalace();
 if(S.ombreWriteCards !== false && added.length)
 enqueueOmbreCandidates(added.map(m=>OC.cardCandidate(m)).filter(Boolean))
   .then(()=>processOmbreQueue(false)).catch(()=>{});
-if(manual) toast("摘要整理好了");
+if(manual) toast("摘要整理完成");
 }catch(e){ if(manual) toast("摘要整理失败：" + friendlyError(e));}
 finally{ organizing = false;}
 }
@@ -1342,7 +1348,7 @@ if($("#statUncons")) $("#statUncons").textContent = unconsolidatedChunks().lengt
 if($("#statFacts")) $("#statFacts").textContent = facts.length;
 if($("#vectorHint")) $("#vectorHint").textContent = embedConfigured()
 ? `向量模式已启用（${S.embedModel}）：${chunks.filter(c=>c.vec).length}/${chunks.length} 块已向量化。`
-: "向量模式未启用：去设置填向量接口（地址/钥匙/模型）后，碎片会被向量化；现在先用关键词 BM25 想起，不假装。";
+: "向量模式未启用：填写向量接口（地址/密钥/模型）后启用向量化；当前使用关键词 BM25 召回。";
 if($("#cursorHint")) $("#cursorHint").textContent =
 `摄入进度：${memState.ingestCursorTs? "已织入到 "+fmtTime(memState.ingestCursorTs)+" 的对话": "还没开始织入"}`
 + ` · 未固化碎片 ${unconsolidatedChunks().length} 块${unconsolidatedChunks().length>=(Number(S.dreamTriggerChunks)||60)?"（够做梦了）":""}`;
@@ -1363,29 +1369,29 @@ bindChunks(box);
 }else if(palaceTab === "chronicle"){
 const list = memories.filter(m=>memKind(m)==="summary" && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有编年，做梦整理后会出现。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
+: `<div class="empty">暂无编年记录，做梦后生成。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
 bindMemItems(box);
 }else if(palaceTab === "facts"){
 const list = memories.filter(m=>["fact","todo","insight"].includes(memKind(m))
 && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有，做梦后会慢慢添。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
+: `<div class="empty">暂无内容，做梦后生成。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
 bindMemItems(box);
 }else if(palaceTab === "imprint"){
 box.innerHTML = `
 ${personaFieldHTML("workingMemory","工作记忆 · 我们走到哪了")}
 ${personaFieldHTML("stance","立场 · 他现在的态度")}
 ${personaFieldHTML("imprint","内心印记 · 他眼中的你")}
-<p class="hint">这些是幽的主观状态，做梦时会推进更新，你也能直接改。改完点保存。</p>`;
+<p class="hint">幽的主观状态，做梦时更新，亦可手动修改后保存。</p>`;
 $$("[data-persona-save]").forEach(b=>b.onclick = async ()=>{
 const key = b.dataset.personaSave;
 persona[key] = $("#persona-"+key).value.trim();
-persona.updatedAt = Date.now(); await savePersona(); toast("存好了");
+persona.updatedAt = Date.now(); await savePersona(); toast("已保存");
 });
 }else if(palaceTab === "growth"){
 const list = memories.filter(m=>memKind(m)==="growth" && (!q || (m.title+m.body).toLowerCase().includes(q)));
-box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有，做梦时幽会留下细微变化。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`)
-+ `<p class="hint">向量碎片是主记忆；摘要是辅助编年层，可在设置里关。成长轨迹主要随做梦更新。</p>`;
+box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">暂无记录，做梦后生成。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`)
++ `<p class="hint">向量碎片为主要记忆；摘要为辅助编年层，可在设置中关闭。成长轨迹随做梦更新。</p>`;
 bindMemItems(box);
 }else if(palaceTab === "ombre"){
 const list = ombreMirror.filter(m=>!q || (m.title+m.body+(m.tags||[]).join(" ")).toLowerCase().includes(q));
@@ -1404,7 +1410,7 @@ ${m.sourceFile?`<span class="tag-chip">${esc(m.sourceFile)}</span>`:""}</div>
 ${m.ts?`<div class="when">${fmtTime(m.ts)}</div>`:""}</div>`).join("")
 : `<div class="empty">还没有镜像，导入 Ombre 备份就能看。</div>`);
 const imp = $("#ombreMirrorImport");
-if(imp) imp.onchange = e=>{ importOmbreMirror([...e.target.files]).catch(()=>toast("导入失败，换个文件试试")); e.target.value=""; };
+if(imp) imp.onchange = e=>{ importOmbreMirror([...e.target.files]).catch(()=>toast("导入失败，请更换文件")); e.target.value=""; };
 const clr = $("#ombreMirrorClear");
 if(clr) clr.onclick = async ()=>{
 if(!confirm("清空 Ombre 镜像吗？只删这里的只读副本，不动 Ombre 本身。")) return;
@@ -1418,7 +1424,7 @@ box.innerHTML = (dreamLogs.length? dreamLogs.map(d=>`
 <span class="tag-chip">领悟 ${d.insights}</span><span class="tag-chip">挂念 ${d.todos}</span>
 <span class="tag-chip">取代 ${d.superseded}</span></div></div>`).join("")
 : `<div class="empty">还没做过梦。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`)
-+ `<div class="row"><button class="btn primary" id="dreamNowBtn">现在做梦整理</button></div>`;
++ `<div class="row"><button class="btn primary" id="dreamNowBtn">立即执行做梦</button></div>`;
 const btn = $("#dreamNowBtn"); if(btn) btn.onclick = ()=>dreamConsolidate(true);
 }
 box.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{ buzz(); goPage(b.dataset.go); });
@@ -1426,7 +1432,7 @@ box.querySelectorAll("[data-go-settings]").forEach(b=>b.onclick=()=>{ buzz(); go
 }
 function personaFieldHTML(key, label){
 return `<div class="card"><h3 class="card-title">${label}</h3>
-<textarea id="persona-${key}" rows="4" placeholder="还没有，做梦后会出现，你也可以自己写">${esc(persona[key]||"")}</textarea>
+<textarea id="persona-${key}" rows="4" placeholder="暂无内容，做梦后生成，亦可手动填写">${esc(persona[key]||"")}</textarea>
 <div class="row"><button class="btn soft" data-persona-save="${key}">保存</button></div></div>`;
 }
 function chunkHTML(c){
@@ -1475,12 +1481,12 @@ showModal(`<h3>编辑这块记忆</h3>
 $("#chunkEditCancel").onclick = closeModal;
 $("#chunkEditSave").onclick = async ()=>{
 const text = $("#chunkEditText").value.trim();
-if(!text){ toast("内容是空的"); return; }
+if(!text){ toast("内容为空"); return; }
 closeModal();
 c.text = text; c.embedText = text; c.salience = MC.salienceOf(c.text);
 c.vec = ""; await dbPut("chunks", c);
 if(embedConfigured()){ try{ await embedChunks([c]);}catch(e){ toast("重新向量化失败："+friendlyError(e));}}
-renderPalace(); toast("改好了");
+renderPalace(); toast("已保存");
 };
 return;
 }
@@ -1571,9 +1577,9 @@ function editDiary(d){
          body:$("#dBody").value, note:$("#dNote").value.trim(), updatedAt:now}
       : {id:"diary-"+date, kind:"diary", date, title:$("#dTitle").value.trim(),
          body:$("#dBody").value, note:$("#dNote").value.trim(), ts:now, updatedAt:now};
-    if(!v.body.trim() && !v.note){ toast("写点什么再保存"); return; }
+    if(!v.body.trim() && !v.note){ toast("内容为空，无法保存"); return; }
     diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((a,b)=>b.ts-a.ts);
-    await dbPut("diary", v); closeModal(); renderDiary(); toast("存好了");
+    await dbPut("diary", v); closeModal(); renderDiary(); toast("已保存");
     logActivity("action", "你"+(target?"改了":"写了")+(isLetter?"一封信":diaryDateLabel(date)+"的日记"),
       v.title ? "《"+v.title+"》" : date).catch(()=>{});
     if(!isLetter && S.ombreWriteDiary !== false){
@@ -1760,7 +1766,7 @@ function renderMcpServers(){
     $("#mcpHeaders").value = s.headers||"";
     $("#mcpToken").value = ""; $("#mcpToken").placeholder = maskKey(s.token)+"（不填就保留原来的）";
     $("#mcpName").scrollIntoView({block:"center", behavior:"smooth"});
-    toast("改好后点「添加服务器」会覆盖同名的；令牌不填保留原样");
+    toast("保存将覆盖同名服务器；令牌留空则保留原值");
   });
   $$("[data-mcp-test]").forEach(b => b.onclick = async ()=>{
     const i = Number(b.dataset.mcpTest), server = S.mcpServers[i];
@@ -1783,7 +1789,7 @@ $("#mcpAdd").onclick = async ()=>{
   const name=$("#mcpName").value.trim(), url=$("#mcpUrl").value.trim(), token = $("#mcpToken").value.trim();
   const connType=$("#mcpConnType").value || "httpStream";
   const headers=$("#mcpHeaders").value.trim();
-  if(!name || !url){ toast("名称和主机地址都要填"); return; }
+  if(!name || !url){ toast("名称与主机地址为必填项"); return; }
   const exist = S.mcpServers.findIndex(x=>x.name===name);
   const entry = {name,url,connType,headers,
     token: token || (exist>=0 ? S.mcpServers[exist].token : "")};
@@ -1797,7 +1803,7 @@ $("#mcpAdd").onclick = async ()=>{
   try{ localStorage.removeItem("you-home-mcp-draft"); }catch(_){}
   renderMcpServers(); if(isOb) refreshOmbreFields();
   toast(isOb ? "Ombre 配好了，记忆设置里的联动区已同步，不用再填一遍。点「测试连接」验一下"
-    : (exist>=0 ? "MCP 服务器改好了，点「测试连接」验一下" : "MCP 服务器加好了，点「测试连接」验一下"));
+    : (exist>=0 ? "MCP 服务器已保存，点「测试连接」验一下" : "MCP 服务器加好了，点「测试连接」验一下"));
 };
 /* MCP 表单草稿：填一半退后台回来不丢（令牌不存草稿） */
 function setupMcpDraft(){
@@ -1818,7 +1824,7 @@ function setupMcpDraft(){
 }
 $("#mcpListTools").onclick = async ()=>{
   const server = currentMcpServer();
-  if(!server){ toast("先去设置里添加 MCP 服务器"); return; }
+  if(!server){ toast("请先在设置中添加 MCP 服务器"); return; }
   $("#mcpTools").innerHTML = "连接中…";
   try{
     const tools = await fetchMcpTools(server);
@@ -1832,10 +1838,10 @@ $("#mcpListTools").onclick = async ()=>{
 };
 $("#mcpCall").onclick = async ()=>{
   const server = currentMcpServer(), name = $("#mcpToolName").value.trim();
-  if(!server || !name){ toast("先选服务器、填工具名"); return; }
+  if(!server || !name){ toast("请选择服务器并填写工具名"); return; }
   let args = {};
   try{ args = JSON.parse($("#mcpToolArgs").value.trim() || "{}"); }
-  catch(_){ toast("参数不是正确的 JSON，检查一下括号和引号"); return; }
+  catch(_){ toast("参数 JSON 格式不正确"); return; }
   const box = $("#mcpResult"); box.classList.remove("hidden"); box.textContent = "调用中…";
   try{
     await mcpSession(server);
@@ -2074,7 +2080,7 @@ function bindSettings(){
     ["#setTtsModel","ttsModel"],["#setTtsVoice","ttsVoice"],
     ["#setVideoUrl","videoUrl"],["#setVideoModel","videoModel"],
     ["#setNameYou","nameYou"],["#setNameMe","nameMe"],["#setFontScale","fontScale"],
-    ["#setMemModel","memModel"],["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"],["#setDreamDepth","dreamDepth"]];
+    ["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"]];
   for(const [sel,key] of map){
     if(!$(sel)) continue;
     $(sel).value = S[key] ?? "";
@@ -2088,25 +2094,13 @@ function bindSettings(){
     $(sel).placeholder = maskKey(S[key]) + "（填新的会覆盖）";
     $(sel).oninput = async e=>{ if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); } };
     $(sel).onchange = async e=>{
-      if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); await flushSettings(); toast("钥匙存好了，只在这台设备上"); }
+      if(e.target.value.trim()){ S[key]=e.target.value.trim(); await saveSettings(); await flushSettings(); toast("密钥已保存，仅存于本机"); }
       e.target.value=""; e.target.placeholder = maskKey(S[key]) + "（填新的会覆盖）"; updateStatus();
     };
   }
-  if($("#keyHint")) $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
-  if($("#setMemEvery")) $("#setMemEvery").value = S.memEvery || 20;
-  if($("#setMemEvery")) $("#setMemEvery").oninput = async e=>{ S.memEvery = Math.max(4, Number(e.target.value)||20); await saveSettings(); };
-  if($("#setMemAuto")) $("#setMemAuto").checked = !!S.memAuto;
-  if($("#setMemAuto")) $("#setMemAuto").onchange = async e=>{ S.memAuto = e.target.checked; await saveSettings(); };
-  if($("#setTopK")) $("#setTopK").value = S.topK==null? 6: S.topK;
-  if($("#setTopK")) $("#setTopK").oninput = async e=>{ const n = Number(e.target.value);
-    S.topK = e.target.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)));
-    e.target.value = S.topK; await saveSettings(); };
+  if($("#keyHint")) $("#keyHint").textContent = "网关密钥：" + maskKey(S.gatewayKey);
   if($("#setEmbedDims")) $("#setEmbedDims").value = S.embedDims || 1024;
   if($("#setEmbedDims")) $("#setEmbedDims").oninput = async e=>{ S.embedDims = Number(e.target.value)||1024; await saveSettings(); };
-  if($("#setDreamAuto")) $("#setDreamAuto").checked = S.dreamAuto !== false;
-  if($("#setDreamAuto")) $("#setDreamAuto").onchange = async e=>{ S.dreamAuto = e.target.checked; await saveSettings(); };
-  if($("#setSummaryAux")) $("#setSummaryAux").checked = S.summaryAux !== false;
-  if($("#setSummaryAux")) $("#setSummaryAux").onchange = async e=>{ S.summaryAux = e.target.checked; await saveSettings(); };
   if($("#avatarYouPreview")) $("#avatarYouPreview").onclick = ()=>{ const i=$("#avatarYouInput"); if(i) i.click(); };
   if($("#avatarMePreview")) $("#avatarMePreview").onclick = ()=>{ const i=$("#avatarMeInput"); if(i) i.click(); };
   if($("#avatarYouInput")) $("#avatarYouInput").onchange = e=>setAvatar("you", e.target.files[0]);
@@ -2123,10 +2117,10 @@ function updateStatus(){
   if(!$("#statusText")) return;
   $("#statusText").textContent = S.gatewayUrl
     ? (S.model || "已连上") : "未连接";
-  if($("#keyHint")) $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
+  if($("#keyHint")) $("#keyHint").textContent = "网关密钥：" + maskKey(S.gatewayKey);
 }
 const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视频通话</h3>
-  <p class="full">第一版还没做视频通话，这里先占个位置，不假装能用。</p>
+  <p class="full">视频通话尚未实现，此处为预留入口。</p>
   <p class="full">以后接的时候有两条路：一是浏览器自带的 WebRTC（免费、点对点，需要一个小小的牵线服务）；二是接第三方视频服务（省事，但要花钱）。等你们想好了再选。</p>
   <p class="full">现在能用的：聊天里点「＋」发视频，幽能看到你发的视频文件；视频生成接口的配置位置在设置里留好了。</p>`);
 
@@ -2140,7 +2134,7 @@ $("#exportBtn").onclick = async ()=>{
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
   a.download = "you-home-backup.json"; a.click();
-  toast("备份导出了（不含钥匙，安全）");
+  toast("备份已导出，不含密钥");
 };
 function downloadFile(name, text, type){
   const a = document.createElement("a");
@@ -2156,11 +2150,11 @@ function openExportData(){
 }
 $("#exportMemJsonBtn").onclick = ()=>{
   downloadFile("you-memory.json", JSON.stringify(openExportData().json, null, 2), "application/json");
-  toast("记忆 JSON 导出了，开放格式，不含钥匙和私藏");
+  toast("记忆 JSON 已导出，不含密钥与私藏");
 };
 $("#exportMemMdBtn").onclick = ()=>{
   downloadFile("you-memory.md", openExportData().markdown, "text/markdown");
-  toast("记忆 Markdown 导出了，人能直接读");
+  toast("记忆 Markdown 已导出");
 };
 $("#importBackup").onchange = async e=>{
   try{
@@ -2185,8 +2179,8 @@ $("#importBackup").onchange = async e=>{
   ingestNewMessages(false).catch(()=>{});
   if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
   updateStorageStatus();
-    toast("备份导入好了");
-  }catch(_){ toast("这个文件读不了，确认是导出的备份文件"); }
+    toast("备份导入完成");
+  }catch(_){ toast("文件无法读取，请确认是导出的备份"); }
   e.target.value="";
 };
 $("#clearBtn").onclick = async ()=>{
@@ -2201,7 +2195,9 @@ $("#clearBtn").onclick = async ()=>{
 };
 
 /* ---------- 弹窗 ---------- */
+let modalCloseTimer = null;
 function showModal(html){
+  if(modalCloseTimer){ clearTimeout(modalCloseTimer); modalCloseTimer = null; }
   $("#modalBody").innerHTML = html;
   const m = $("#modal"); m.classList.remove("hidden","closing");
   $("#modalCard").style.transform = "";
@@ -2210,7 +2206,8 @@ function closeModal(){
   const m = $("#modal"); if(m.classList.contains("hidden")) return;
   $("#modalCard").style.transform = "";
   m.classList.add("closing");
-  setTimeout(()=>{ m.classList.add("hidden"); m.classList.remove("closing");
+  if(modalCloseTimer) clearTimeout(modalCloseTimer);
+  modalCloseTimer = setTimeout(()=>{ modalCloseTimer = null; m.classList.add("hidden"); m.classList.remove("closing");
     $("#modalCard").style.transform = ""; }, 190);
 }
 /* 抓着弹层顶部往下滑就能关，像原生 sheet */
@@ -2337,7 +2334,7 @@ function setupSettingsLayout(){
   nav.firstChild.classList.add("active"); panels.firstChild.classList.add("active");
   const route=title=>{
     if(/样子|外观/.test(title))return"appearance";
-    if(/向量记忆/.test(title))return"memory";
+    if(/向量/.test(title))return"memory";
     if(/网关|MCP/.test(title))return"api";
     if(/语音|视频/.test(title))return"voice";
     if(/数据|备份/.test(title))return"data";
@@ -2349,7 +2346,7 @@ function setupSettingsLayout(){
   }
   // DIY 外观卡
   const diy=document.createElement("div"); diy.className="card";
-  diy.innerHTML=`<h3 class="card-title">自己调样子</h3>
+  diy.innerHTML=`<h3 class="card-title">外观参数</h3>
     ${rangeField("diyFontSize","字号",13,18,.5,"px")}
     ${rangeField("diyLineHeight","行高",1.4,2,.05,"")}
     ${rangeField("diyBubbleRadius","气泡圆角",6,28,1,"px")}
@@ -2358,94 +2355,106 @@ function setupSettingsLayout(){
     ${rangeField("diyMsgPadding","消息左右边距",8,28,1,"px")}
     ${rangeField("diyAvatarGap","头像与气泡间距",4,20,1,"px")}
     ${rangeField("diyBubbleMax","气泡最大宽度",60,100,1,"%")}
-    <label class="field"><span>我的消息对齐</span><select id="myAlign">
-      <option value="right">靠右（头像贴右边缘）</option><option value="left">靠左（和幽同一边）</option></select></label>
+    <label class="field"><span>本人消息对齐</span><select id="myAlign">
+      <option value="right">靠右</option><option value="left">靠左</option></select></label>
     <label class="field"><span>时间位置</span><select id="timePos">
-      <option value="meta">名字旁</option><option value="below">气泡下面</option><option value="off">不显示</option></select></label>
+      <option value="meta">名字旁</option><option value="below">气泡下方</option><option value="off">不显示</option></select></label>
     <label class="field"><span>字体</span><select id="diyFont">
       <option value="system">系统字体</option><option value="serif">衬线</option><option value="round">圆体</option></select></label>
     <label class="field"><span>气泡样式</span><select id="diyBubble">
       <option value="theme">跟随风格</option><option value="capsule">胶囊</option>
       <option value="soft">弱气泡</option><option value="plain">无气泡</option></select></label>
-    <label class="field"><span>回复样子</span><select id="setReplyStyle">
-      <option value="short">日常短句 · 拆成小气泡</option>
-      <option value="whole">整段 · 做事方便</option></select>
-      <p class="hint">聊天页右上角也能随时切换。代码、列表、表格不会被拆。</p></label>
-    <label class="field"><span>重点色（全局）</span><div class="swatches" id="accentSwatches"></div></label>
+    <label class="field"><span>回复形式</span><select id="setReplyStyle">
+      <option value="short">短句气泡</option>
+      <option value="whole">整段文本</option></select>
+      <p class="hint">聊天页右上角可切换。代码、列表与表格不拆分。</p></label>
+    <label class="field"><span>全局重点色</span><div class="swatches" id="accentSwatches"></div></label>
     <label class="field"><span>侧边栏重点色</span><div class="swatches" id="drawerSwatches"></div>
-      <p class="hint">第一个是跟随全局重点色；选别的只改侧边栏选中项的高亮。</p></label>
+      <p class="hint">首个色块为跟随全局；其余仅作用于侧边栏选中项。</p></label>
     <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
-    <label class="check-field"><input type="checkbox" id="showYouName"><span>显示幽的名字</span></label>
-    <label class="check-field"><input type="checkbox" id="showMyName"><span>显示我的名字</span></label>
+    <label class="check-field"><input type="checkbox" id="showYouName"><span>显示对方名称</span></label>
+    <label class="check-field"><input type="checkbox" id="showMyName"><span>显示本人名称</span></label>
     <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>
-    <label class="check-field"><input type="checkbox" id="showThinking"><span>显示思维链（折叠行，点开看）</span></label>
-    <label class="check-field"><input type="checkbox" id="foldDefaultOpen"><span>折叠行默认展开（工具结果/记忆/思维链）</span></label>
+    <label class="check-field"><input type="checkbox" id="showThinking"><span>显示思维链</span></label>
+    <label class="check-field"><input type="checkbox" id="foldDefaultOpen"><span>折叠行默认展开</span></label>
     <label class="check-field"><input type="checkbox" id="showTokens"><span>消息底部显示 token</span></label>
-    <label class="check-field"><input type="checkbox" id="setHaptics"><span>轻触感（切换和发送时轻轻震一下）</span></label>`;
+    <label class="check-field"><input type="checkbox" id="setHaptics"><span>触感反馈</span></label>`;
   panelEls.appearance.appendChild(diy);
   // 记忆可调项卡
   const mem=document.createElement("div"); mem.className="card";
-  mem.innerHTML=`<h3 class="card-title">记忆怎么记、怎么想起</h3>
-    ${numField("chunkLimit","最多留多少块碎片",200,10000,"超过后先清最淡、最旧的，置顶的不清。")}
-    ${numField("topK2","一次最多想起几块",0,12,"聊一轮时，幽最多带几块本地旧碎片进脑子。设为 0 就只靠网关的 Ombre 召回；本地碎片照常记、照常做梦，只是不往对话里塞。")}
-    <label class="check-field"><input type="checkbox" id="cooldownEnabled"><span>刚想起过的先歇一歇</span></label>
-    ${numField("cooldownHours","歇多久（小时）",0,48,"这段时间里同一块碎片不容易再被想起，你问“还记得吗”时例外。")}
-    ${numField("salienceThreshold","多淡的碎片不收",0,0.6,"数字越大，只收越重要的。默认 0.05。",0.01)}
-    ${numField("dreamTriggerChunks","攒多少块做一次梦",10,300,"未整理的碎片攒到这个数，幽会做梦固化。")}
-    ${numField("growthEveryRounds","聊多少轮更新成长轨迹",10,500,"也可以随做梦更新。")}
-    ${numField("growthEverySummaries","整理几次摘要更新成长轨迹",1,50,"摘要只是辅助编年层，可关。")}`;
+  mem.innerHTML=`<h3 class="card-title">记忆参数</h3>
+    ${numField("topK2","单轮召回数量",0,12,"每轮对话注入的本地碎片上限。设为 0 时仅使用网关 Ombre 召回，本地碎片仍记录与固化。")}
+    ${numField("chunkLimit","碎片容量上限",200,10000,"超出后优先清理权重低、时间久的碎片，置顶碎片保留。")}
+    <label class="check-field"><input type="checkbox" id="cooldownEnabled"><span>召回冷却</span></label>
+    ${numField("cooldownHours","冷却时长（小时）",0,48,"冷却期内同一碎片不重复召回，记忆探询时除外。")}
+    ${numField("salienceThreshold","碎片收录阈值",0,0.6,"数值越高，收录标准越严格。默认 0.05。",0.01)}
+    ${numField("dreamTriggerChunks","做梦触发条数",10,300,"未固化碎片达到该数量时触发做梦固化。")}
+    <label class="check-field"><input id="setDreamAuto" type="checkbox"><span>自动做梦（间隔至少 6 小时）</span></label>
+    <label class="field"><span>做梦深度</span>
+      <select id="setDreamDepth">
+        <option value="light">浅梦 · 每次 24 块</option>
+        <option value="deep">深梦 · 每次 60 块</option>
+      </select></label>
+    <label class="field"><span>做梦模型（留空使用聊天模型）</span>
+      <input id="setMemModel" placeholder="模型名称"></label>
+    <label class="check-field"><input id="setSummaryAux" type="checkbox"><span>摘要辅助层</span></label>
+    <label class="field"><span>摘要整理触发条数</span>
+      <input id="setMemEvery" type="number" min="4" max="200" step="1"></label>
+    <label class="check-field"><input id="setMemAuto" type="checkbox"><span>摘要自动整理</span></label>
+    ${numField("growthEveryRounds","成长轨迹更新间隔（轮）",10,500,"亦可随做梦更新。")}
+    ${numField("growthEverySummaries","成长轨迹更新间隔（摘要次数）",1,50,"摘要为辅助编年层，可关闭。")}`;
   panelEls.memory.appendChild(mem);
   // Ombre 联动卡
   const ob=document.createElement("div"); ob.className="card";
   ob.innerHTML=`<h3 class="card-title">Ombre 联动</h3>
-    <p class="hint">分工是这样：「API 设置」里的 MCP 配置是幽能调用的工具箱；这里是应用自动帮幽写回记忆的规则——提炼好的卡片、你说“记住”的、情绪强烈的时刻和日记，查重、排队后自动写回 Ombre。Ombre 管精选长期，这里管原文现场。</p>
+    <p class="hint">「API 设置」中的 MCP 配置为幽的工具箱；此处为自动写回规则：提炼卡片、显式记忆、高情绪时刻与日记，经查重与排队后写回 Ombre。Ombre 存储精选长期记忆，本机存储原文碎片。</p>
     <p class="hint" id="ombreSyncState"></p>
-    <label class="field"><span>Ombre 的 MCP 主机地址</span>
+    <label class="field"><span>Ombre MCP 地址</span>
       <input id="ombreUrl" placeholder="如 https://…/mcp"></label>
     <label class="field"><span>连接类型</span>
       <select id="ombreConnType">
-        <option value="httpStream">httpStream（远程推荐）</option>
+        <option value="httpStream">httpStream</option>
         <option value="streamableHttp">Streamable HTTP</option>
-        <option value="sse">SSE（旧式）</option>
+        <option value="sse">SSE</option>
       </select></label>
     <label class="field"><span>Bearer Token（令牌）</span>
       <input id="ombreToken" type="password" autocomplete="off"></label>
-    <label class="field"><span>自定义请求头（可选，每行一条）</span>
+    <label class="field"><span>自定义请求头（可选）</span>
       <textarea id="ombreHeaders" rows="2" placeholder="如 X-Name: value"></textarea></label>
     <div class="row"><button class="btn soft" id="ombreTestBtn">测试连接</button></div>
     <p class="hint" id="ombreTestResult"></p>
-    <label class="check-field"><input type="checkbox" id="ombreAuto"><span>自动写回（配好地址、测通了再开）</span></label>
-    <label class="check-field"><input type="checkbox" id="ombreWriteCards"><span>做梦/摘要提炼的卡片写回</span></label>
-    <label class="check-field"><input type="checkbox" id="ombreWriteExplicit"><span>你说“记住”的立刻写回</span></label>
-    <label class="check-field"><input type="checkbox" id="ombreWriteEmotion"><span>情绪强烈的时刻写回</span></label>
-    <label class="check-field"><input type="checkbox" id="ombreWriteDiary"><span>日记保存后写回（Ombre 会拆桶）</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreAuto"><span>自动写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteCards"><span>提炼卡片写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteExplicit"><span>显式记忆写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteEmotion"><span>高情绪时刻写回</span></label>
+    <label class="check-field"><input type="checkbox" id="ombreWriteDiary"><span>日记写回</span></label>
     <p class="hint" id="ombreQueueCount"></p>
     <p class="hint" id="ombreStatus"></p>
-    <div class="row"><button class="btn soft" id="ombreRetryBtn">重试待写的</button></div>`;
+    <div class="row"><button class="btn soft" id="ombreRetryBtn">重试待写队列</button></div>`;
   panelEls.memory.appendChild(ob);
   bindOmbreSettings();
   // 私藏卡（数据页，只显示条数）
   const vault=document.createElement("div"); vault.className="card";
   vault.innerHTML=`<h3 class="card-title">幽的私藏</h3>
     <p class="hint" id="vaultCount">私藏 · 已封存</p>
-    <p class="hint">幽不想说出口的话封存在这里，界面永远不显示正文，也不进备份。你可以整箱删掉，但看不了。手机在你手里时没法做到绝对不可见，以后由服务端保管钥匙才能真私密。</p>
-    <div class="row"><button class="btn danger" id="vaultClear">整箱删除私藏</button></div>`;
+    <p class="hint">私藏内容加密封存，界面不显示正文，不进入备份。可整体删除，不可查看。本机存储无法保证绝对不可见，服务端保管密钥后方可实现。</p>
+    <div class="row"><button class="btn danger" id="vaultClear">删除全部私藏</button></div>`;
   panelEls.data.appendChild(vault);
   const about=document.createElement("div"); about.className="card";
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   about.innerHTML=`<h3 class="card-title">关于</h3>
-    <p class="hint">幽的新家。数据存在这台设备上。</p>
+    <p class="hint">数据仅存于本机。</p>
     <div class="row"><button class="btn soft" id="checkUpdateBtn">检查更新</button></div>
-    <p class="hint">界面有新版时会自动更新；没更新到就点这里。只清界面缓存，不动你的记录。</p>
-    ${standalone ? "" : `<p class="hint">想让它像 app 一样全屏打开：点浏览器菜单里的「添加到主屏幕」，以后从桌面图标进来，就没有地址栏了。</p>
+    <p class="hint">新版界面自动更新；未更新时可手动检查。仅清除界面缓存，不影响记录。</p>
+    ${standalone ? "" : `<p class="hint">通过浏览器菜单「添加到主屏幕」后，可从桌面图标以独立窗口打开。</p>
     <div class="row"><button class="btn soft" id="installBtn">添加到主屏幕</button></div>`}`;
   const ib = about.querySelector("#installBtn");
   if(ib) ib.onclick = async ()=>{
     if(deferredInstall){ deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; }
-    else toast("点浏览器菜单（⋮ 或分享按钮）里的「添加到主屏幕」");
+    else toast("请通过浏览器菜单选择「添加到主屏幕」");
   };
   const ub = about.querySelector("#checkUpdateBtn");
   if(ub) ub.onclick = ()=>checkForUpdate(ub);
@@ -2453,8 +2462,8 @@ function setupSettingsLayout(){
   page.appendChild(layout); layout.append(nav,panels);
   bindDiy(); bindMemorySettings(); renderVaultCount();
   const vc=$("#vaultClear"); if(vc) vc.onclick=async()=>{
-    if(!confirm("整箱删除幽的私藏吗？删了找不回来。"))return;
-    await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount(); toast("私藏已整箱删除");
+    if(!confirm("删除全部私藏？此操作不可恢复。"))return;
+    await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount(); toast("私藏已删除");
   };
 }
 function rangeField(key,label,min,max,step,unit){
@@ -2480,7 +2489,7 @@ function bindOmbreSettings(){
   token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
   token.oninput=async()=>{ if(token.value.trim()){ S.ombreToken=token.value.trim(); syncOmbreFrom("ombre"); await saveSettings(); } };
   token.onchange=async()=>{
-    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); syncOmbreFrom("ombre"); await saveSettings(); await flushSettings(); renderMcpServers(); toast("令牌存好了，只在这台设备上，MCP 配置那边也同步了"); }
+    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); syncOmbreFrom("ombre"); await saveSettings(); await flushSettings(); renderMcpServers(); toast("令牌已保存，只在这台设备上，MCP 配置那边也同步了"); }
     token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
   };
   for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
@@ -2559,10 +2568,22 @@ function bindMemorySettings(){
     el.oninput=async()=>{ const n=Number(el.value); if(el.value===""||!Number.isFinite(n)) return;
       S[key]= key==="topK"? (el.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)))): n;
       el.value=S[key]; await saveSettings();
-      const old=$("#setTopK"); if(old&&key==="topK")old.value=S.topK; };
+      };
   }
   const cd=$("#cooldownEnabled"); cd.checked=S.cooldownEnabled!==false;
   cd.onchange=async()=>{S.cooldownEnabled=cd.checked;await saveSettings();};
+  const da=$("#setDreamAuto"); if(da){ da.checked=S.dreamAuto!==false;
+    da.onchange=async()=>{S.dreamAuto=da.checked;await saveSettings();}; }
+  const dd=$("#setDreamDepth"); if(dd){ dd.value=S.dreamDepth||"light";
+    dd.onchange=async()=>{S.dreamDepth=dd.value;await saveSettings();}; }
+  const mm=$("#setMemModel"); if(mm){ mm.value=S.memModel||"";
+    mm.oninput=async()=>{S.memModel=mm.value.trim();await saveSettings();}; }
+  const sa=$("#setSummaryAux"); if(sa){ sa.checked=S.summaryAux!==false;
+    sa.onchange=async()=>{S.summaryAux=sa.checked;await saveSettings();}; }
+  const me=$("#setMemEvery"); if(me){ me.value=S.memEvery||20;
+    me.oninput=async()=>{S.memEvery=Math.max(4,Number(me.value)||20);await saveSettings();}; }
+  const ma=$("#setMemAuto"); if(ma){ ma.checked=!!S.memAuto;
+    ma.onchange=async()=>{S.memAuto=ma.checked;await saveSettings();}; }
 }
 
 /* ---------- 界面更新（service worker） ---------- */
@@ -2584,10 +2605,10 @@ function reloadForNewShell() {
 
 async function checkForUpdate(btn) {
   if (!("serviceWorker" in navigator) || !location.protocol.startsWith("http")) {
-    toast("这个打开方式没法检查更新，从网址打开再试");
+    toast("当前打开方式不支持检查更新，请通过网址打开");
     return;
   }
-  if (!navigator.onLine) { toast("现在没网，连上网再检查更新"); return; }
+  if (!navigator.onLine) { toast("当前无网络连接"); return; }
   const oldText = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
   try {
@@ -2681,7 +2702,7 @@ function openProfileCard(){
   showModal(`<div class="profile-card">
     <button class="avatar huge serif tap" id="profileAvatar" aria-label="换${esc(name)}的头像" title="换头像">${avatarHTML("you")}</button>
     <label class="btn soft profile-change">换头像<input id="profileAvatarInput" type="file" accept="image/*" hidden></label>
-    <label class="field profile-name"><span>他的名字</span>
+    <label class="field profile-name"><span>对方名称</span>
       <input id="profileName" value="${esc(name)}" placeholder="幽"></label>
     <div class="link-rows">
       <button class="link-row" data-profile-go="api">
@@ -2708,7 +2729,7 @@ function openProfileCard(){
     S.nameYou = e.target.value.trim() || "幽";
     const inp = $("#setNameYou"); if(inp) inp.value = S.nameYou;
     await saveSettings(); renderAvatars(); renderMessages(); updateStatus();
-    toast("名字改好了");
+    toast("名字已保存");
   };
   $$("#modalBody [data-profile-go]").forEach(b=>b.onclick=()=>{
     buzz(); closeModal(); goSettings(b.dataset.profileGo);
@@ -2723,8 +2744,8 @@ function bindLinkage(){
   const mh = $("#mcpHint");
   if(mh) mh.onclick = ()=>{ buzz(); goSettings("api", "#mcpName"); };
   const av = $("#avatarYouPreview"), am = $("#avatarMePreview");
-  if(av){ av.classList.add("tap"); av.title = "换幽的头像"; av.setAttribute("role","button"); av.setAttribute("aria-label","换幽的头像"); }
-  if(am){ am.classList.add("tap"); am.title = "换我的头像"; am.setAttribute("role","button"); am.setAttribute("aria-label","换我的头像"); }
+  if(av){ av.classList.add("tap"); av.title = "更换对方头像"; av.setAttribute("role","button"); av.setAttribute("aria-label","更换对方头像"); }
+  if(am){ am.classList.add("tap"); am.title = "更换本人头像"; am.setAttribute("role","button"); am.setAttribute("aria-label","更换本人头像"); }
 }
 
 /* ---------- 模型列表拉取：填好地址和钥匙，点一下选，不用手打模型名 ---------- */
@@ -2750,7 +2771,7 @@ async function fetchModelList(base, key, format){
     throw new Error("连不上。常见原因：地址填错了、服务没开，或者对方不允许网页直接访问（跨域拦截）。手动填模型名也可以。");
   } finally{ clearTimeout(timer); }
   if(resp.status === 401 || resp.status === 403)
-    throw new Error("钥匙不对或没权限（" + resp.status + "）。检查钥匙再拉，手动填也可以。");
+    throw new Error("密钥不正确或无权限（" + resp.status + "）。请检查密钥后重试，或手动填写。");
   if(resp.status === 404)
     throw new Error("这个地址没有模型列表（404）。检查地址对不对，手动填模型名也可以。");
   if(resp.status === 429)
@@ -2953,7 +2974,7 @@ return {title:you+(c.pinned?"钉住了一块记忆":"取消钉了一块记忆"),
 line:you+(c.pinned?"钉住":"取消钉住")+"了一块记忆：「"+chunkTitle(c)+"」。"};
 }
 case "记成长": {
-const t = String(a[0]||"").trim(); if(!t) throw new Error("内容是空的");
+const t = String(a[0]||"").trim(); if(!t) throw new Error("内容为空");
 await addGrowth(t, "自我"); renderPalace();
 return {title:you+"记了一条成长轨迹", detail:t.slice(0,60), line:you+"记了一条成长轨迹。"};
 }
@@ -2976,7 +2997,7 @@ await saveSettings(); syncProactiveSettings();
 return {title:you+"改了主动消息设置", detail:k+" → "+v, line:you+"把主动消息的"+k+"改成了"+v+"。"};
 }
 case "主动消息": {
-const text = String(a[0]||"").trim(); if(!text) throw new Error("内容是空的");
+const text = String(a[0]||"").trim(); if(!text) throw new Error("内容为空");
 if(S.proactiveEnabled===false) throw new Error("主动消息关着");
 if(!ActionCore.inWindow(Date.now(), S.proactiveStart, S.proactiveEnd)) throw new Error("不在主动消息时段里");
 const today = activity.filter(e=>e.kind==="proactive" && new Date(e.ts).toDateString()===new Date().toDateString()).length;
@@ -2989,8 +3010,8 @@ return {title:you+"主动找你了", detail:text.slice(0,60), line:you+"主动�
 case "改设置": {
 const [k,v] = a;
 if(k==="模型"){ S.model = String(v||"").slice(0,80); }
-else if(k==="回复样子"){ await setReplyStyle(v==="整段"?"whole":"short"); }
-else if(k==="每轮想起几块"){ S.topK = Math.min(12, Math.max(0, Math.round(Number(v)||0))); }
+else if(k==="回复形式"||k==="回复样子"){ await setReplyStyle(v==="整段"?"whole":"short"); }
+else if(k==="召回数量"||k==="每轮想起几块"){ S.topK = Math.min(12, Math.max(0, Math.round(Number(v)||0))); }
 else throw new Error("这个设置项他不能改（钥匙类永远不能）");
 await saveSettings(); updateStatus();
 return {title:you+"改了设置", detail:k+" → "+v, line:you+"把"+k+"改成了"+v+"。"};
@@ -3008,7 +3029,7 @@ const c = findChunk(act.args[0]);
 desc = c ? "删掉这块记忆：「"+chunkTitle(c)+"」" : "他想删一块记忆，但没找到对应的。";
 run = async ()=>{ if(c){ chunks = chunks.filter(x=>x.chunkId!==c.chunkId); await dbDel("chunks", c.chunkId); renderPalace(); } };
 }else if(act.name==="清空数据"){
-desc = "清空这台设备上的聊天、记忆、日记和动向（设置和钥匙保留）。清空前建议先导出备份。";
+desc = "清空本机聊天、记忆、日记与动向（设置与密钥保留）。清空前建议导出备份。";
 run = async ()=>{
 for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders"]) await dbClear(s);
 activity=[]; reminders=[]; chunks=[]; dreamLogs=[]; ombreQueue=[]; ombreLedger=[]; ombreMirror=[];
@@ -3055,7 +3076,7 @@ const box = $("#activityList"); if(!box) return;
 const list = activity.filter(e=>activityFilter==="all" || e.kind===activityFilter
 || (activityFilter==="system" && e.kind==="system"));
 if(!list.length){
-box.innerHTML = `<div class="empty">还没有动向。<br>${esc(S.nameYou||"幽")}换主题、写日记、做梦这些事都会记在这里。</div>`;
+box.innerHTML = `<div class="empty">暂无动向记录。<br>${esc(S.nameYou||"幽")}主题变更、日记、做梦等动作记录于此。</div>`;
 return;
 }
 box.innerHTML = ActionCore.groupByDay(list).map(g=>`
@@ -3153,11 +3174,11 @@ function setupProactiveCard(){
 const page=$("#page-settings"); if(!page || $("#proactiveCard")) return;
 const card=document.createElement("div"); card.className="card"; card.id="proactiveCard";
 card.innerHTML=`<h3 class="card-title">主动消息</h3>
-<p class="hint">${esc(S.nameYou||"幽")}可以自己决定什么时候主动找你，你也能在这里定规矩。谁改的以最新为准，都会记进动向。现在主动消息只出现在应用里，还推不到通知栏。</p>
-<label class="check-field"><input type="checkbox" id="proactiveEnabled"><span>允许他主动找我</span></label>
-<label class="field"><span>可以找我的时段（开始）</span><input type="time" id="proactiveStart"></label>
-<label class="field"><span>可以找我的时段（结束，可跨夜）</span><input type="time" id="proactiveEnd"></label>
-<label class="field"><span>每天最多几条</span><input type="number" id="proactiveMax" min="0" max="10" step="1"></label>`;
+<p class="hint">${esc(S.nameYou||"幽")}可自行决定主动消息时间，本页设置同样生效，以最新修改为准并记录于动向。当前主动消息仅在应用内显示，不推送至通知栏。</p>
+<label class="check-field"><input type="checkbox" id="proactiveEnabled"><span>允许主动消息</span></label>
+<label class="field"><span>主动时段（开始）</span><input type="time" id="proactiveStart"></label>
+<label class="field"><span>主动时段（结束，可跨夜）</span><input type="time" id="proactiveEnd"></label>
+<label class="field"><span>每日上限</span><input type="number" id="proactiveMax" min="0" max="10" step="1"></label>`;
 const panels=page.querySelectorAll(".settings-panel");
 const about=[...panels].find(p=>p.dataset.panel==="about");
 (about||page).appendChild(card);
@@ -3182,7 +3203,7 @@ async function bootStep(name, fn, errors){
     const box = $("#msgList");
     if(box && box.querySelector(".skeleton")){
       box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>
-        <p class="action-note system-line">加载有点久，记录多半还在，只是这次没打开。关掉其他窗口再试。</p>
+        <p class="action-note system-line">加载超时，记录可能仍在本机。请关闭其他窗口后重试。</p>
         <div class="row" style="justify-content:center"><button class="btn soft" onclick="location.reload()">重新打开</button></div>`;
     }
   }, 6000);
@@ -3229,7 +3250,7 @@ async function bootStep(name, fn, errors){
   const sp=$("#splash");
   if(sp){ if(document.documentElement.classList.contains("no-splash")) sp.remove();
     else { sp.addEventListener("click",()=>sp.remove()); setTimeout(()=>sp.remove(), 1100); } }
-  if(errors.length) toast("有几处没加载好（"+errors.join("、")+"），记录没动，刷新一次试试");
+  if(errors.length) toast("部分模块加载失败（"+errors.join("、")+"），记录未受影响，请刷新重试");
   try{ checkReminders(); setInterval(checkReminders, 60000); }catch(_){}
   ingestNewMessages(false).catch(()=>{});
   if(S.ombreAuto && typeof ombreQueue!=="undefined" && ombreQueue.length) processOmbreQueue(false).catch(()=>{});

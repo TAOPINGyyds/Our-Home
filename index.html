@@ -132,7 +132,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <h2 class="serif">记忆</h2>
       
       <div class="card pipeline">
-        <h3 class="card-title">向量记忆</h3>
+        <h3 class="card-title">记忆状态</h3>
         <div class="stats">
           <div><strong id="statChunks">0</strong><span>记忆碎片</span></div>
           <div><strong id="statVec">0</strong><span>已向量化</span></div>
@@ -142,10 +142,10 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
         <button class="hint hint-link" id="vectorHint" title="去记忆设置"></button>
         <p class="hint" id="cursorHint"></p>
         <div class="row">
-          <button class="btn primary" id="backfillBtn">补织历史</button>
+          <button class="btn primary" id="backfillBtn">历史补录</button>
           <button class="btn soft" id="embedMissingBtn">向量化碎片</button>
-          <button class="btn soft" id="dreamBtn">做梦整理</button>
-          <button class="btn soft" id="organizeBtn">整理摘要</button>
+          <button class="btn soft" id="dreamBtn">执行做梦</button>
+          <button class="btn soft" id="organizeBtn">摘要整理</button>
         </div>
         <p class="hint" id="pipelineHint"></p>
       </div>
@@ -205,7 +205,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
   <section id="page-activity" class="page">
     <div class="page-head">
       <h2 class="serif">动向</h2>
-      <p class="hint">幽动过什么、系统发生过什么，都记在这里。</p>
+      <p class="hint">记录幽的动作与系统事件。</p>
     </div>
     <nav id="activityFilters" class="palace-tabs" aria-label="动向筛选">
       <button data-filter="all" class="active">全部</button>
@@ -230,70 +230,51 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
         <div class="avatar-edit">
           <div class="avatar big serif" id="avatarYouPreview">幽</div>
           <div class="avatar-actions">
-            <label class="btn soft">换幽的头像<input id="avatarYouInput" type="file" accept="image/*" hidden></label>
+            <label class="btn soft">更换对方头像<input id="avatarYouInput" type="file" accept="image/*" hidden></label>
             <button class="btn soft" id="avatarYouReset">恢复默认</button>
           </div>
         </div>
         <div class="avatar-edit">
           <div class="avatar big serif" id="avatarMePreview">七</div>
           <div class="avatar-actions">
-            <label class="btn soft">换我的头像<input id="avatarMeInput" type="file" accept="image/*" hidden></label>
+            <label class="btn soft">更换本人头像<input id="avatarMeInput" type="file" accept="image/*" hidden></label>
             <button class="btn soft" id="avatarMeReset">恢复默认</button>
           </div>
         </div>
       </div>
-      <label class="field"><span>他的名字</span><input id="setNameYou" placeholder="幽"></label>
-      <label class="field"><span>你的名字</span><input id="setNameMe" placeholder="七道"></label>
+      <label class="field"><span>对方名称</span><input id="setNameYou" placeholder="幽"></label>
+      <label class="field"><span>本人名称</span><input id="setNameMe" placeholder="七道"></label>
       <label class="field"><span>字号</span>
         <select id="setFontScale">
-          <option value="small">小 · 更清爽</option>
+          <option value="small">小</option>
           <option value="standard">标准</option>
-          <option value="large">大 · 看得清</option>
+          <option value="large">大</option>
         </select>
       </label>
     </div>
 
     <div class="card">
-      <h3 class="card-title">向量记忆</h3>
+      <h3 class="card-title">向量接口</h3>
       <label class="field"><span>向量接口地址</span>
         <input id="setEmbedUrl" placeholder="如 https://api.siliconflow.cn/v1">
       </label>
-      <label class="field"><span>向量接口钥匙</span>
+      <label class="field"><span>向量接口密钥</span>
         <input id="setEmbedKey" type="password" autocomplete="off">
       </label>
       <label class="field"><span>向量模型</span>
         <input id="setEmbedModel" placeholder="如 BAAI/bge-m3">
       </label>
-      <label class="field"><span>向量维度（bge-m3 是 1024）</span>
+      <label class="field"><span>向量维度</span>
         <input id="setEmbedDims" type="number" min="64" max="8192" step="1">
       </label>
-      <label class="field"><span>每轮最多想起几块碎片（0-12）</span>
-        <input id="setTopK" type="number" min="0" max="12" step="1">
-        <p class="hint">设为 0 就只靠网关的 Ombre 召回；本地碎片照常记、照常做梦，只是不往对话里塞。</p>
-      </label>
-      <label class="check-field"><input id="setDreamAuto" type="checkbox"><span>自动做梦（未固化碎片积到 60 块时，间隔至少 6 小时）</span></label>
-      <label class="field"><span>做梦深度</span>
-        <select id="setDreamDepth">
-          <option value="light">浅梦 · 每次读 24 块</option>
-          <option value="deep">深梦 · 每次读 60 块</option>
-        </select>
-      </label>
-      <label class="field"><span>做梦/整理用的模型（留空就用聊天模型）</span>
-        <input id="setMemModel" placeholder="如便宜快速的模型名">
-      </label>
-      <label class="check-field"><input id="setSummaryAux" type="checkbox"><span>摘要辅助层（把对话另整理成摘要与事实，可关；关掉不影响向量碎片）</span></label>
-      <label class="field"><span>摘要辅助：攒够多少条自动整理</span>
-        <input id="setMemEvery" type="number" min="4" max="200" step="1">
-      </label>
-      <label class="check-field"><input id="setMemAuto" type="checkbox"><span>摘要自动整理（关掉就只在记忆页手动点）</span></label>
-    </div>
+      </div>
     <div class="card">
-      <h3 class="card-title">连接幽（网关）</h3>
+      <h3 class="card-title">网关连接</h3>
       <label class="field"><span>网关地址</span>
-        <input id="setGatewayUrl" placeholder="如 https://你的网关地址（不要带 /v1）">
+        <input id="setGatewayUrl" placeholder="网关地址，不含 /v1">
       </label>
-      <label class="field"><span>钥匙（API key）</span>
-        <input id="setGatewayKey" type="password" autocomplete="off" placeholder="填了就保存，只显示后4位">
+      <label class="field"><span>API 密钥</span>
+        <input id="setGatewayKey" type="password" autocomplete="off" placeholder="保存后仅显示后 4 位">
       </label>
       <p class="hint" id="keyHint"></p>
       <label class="field"><span>模型</span>
@@ -311,7 +292,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <h3 class="card-title">外观</h3>
       <label class="field"><span>风格</span>
         <select id="setTheme">
-          <option value="auto">自动（白天暖纸 A / 晚上夜灯 C）</option>
+          <option value="auto">自动（昼 A / 夜 C）</option>
           <option value="a">A · 暖纸信件</option>
           <option value="b">B · 干净留白</option>
           <option value="c">C · 安静夜灯</option>
@@ -323,15 +304,15 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <h3 class="card-title">语音朗读（TTS）</h3>
       <label class="field"><span>朗读方式</span>
         <select id="setTtsMode">
-          <option value="browser">浏览器自带语音（免费）</option>
+          <option value="browser">浏览器内置语音</option>
           <option value="external">外部 TTS 接口</option>
         </select>
       </label>
       <div id="ttsExternal">
         <label class="field"><span>接口地址</span>
-          <input id="setTtsUrl" placeholder="如 https://…（OpenAI 兼容，自动补 /v1/audio/speech）">
+          <input id="setTtsUrl" placeholder="OpenAI 兼容地址">
         </label>
-        <label class="field"><span>钥匙</span>
+        <label class="field"><span>密钥</span>
           <input id="setTtsKey" type="password" autocomplete="off">
         </label>
         <label class="field"><span>模型</span>
@@ -345,7 +326,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
 
     <div class="card">
       <h3 class="card-title">MCP 服务器</h3>
-      <p class="hint">这里是幽能调用的工具箱。Ombre 在这里配一次就行：记忆设置里的「Ombre 联动」是同一份配置，管的是应用自动写回记忆的规则，两边自动同步，不用配两遍。</p>
+      <p class="hint">此处为幽可调用的工具配置。Ombre 与记忆设置中的「Ombre 联动」共用同一份配置，自动同步，无需重复填写。</p>
       <div id="mcpServerList" class="list tight"></div>
       <label class="field"><span>名称</span>
         <input id="mcpName" placeholder="如 Ombre">
@@ -355,17 +336,17 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       </label>
       <label class="field"><span>连接类型</span>
         <select id="mcpConnType">
-          <option value="httpStream">httpStream（远程推荐）</option>
+          <option value="httpStream">httpStream</option>
           <option value="streamableHttp">Streamable HTTP</option>
-          <option value="sse">SSE（旧式）</option>
+          <option value="sse">SSE</option>
         </select>
       </label>
       <label class="field"><span>Bearer Token（可选）</span>
         <input id="mcpToken" type="password" autocomplete="off">
       </label>
-      <label class="field"><span>自定义请求头（可选，每行一条）</span>
+      <label class="field"><span>自定义请求头（可选）</span>
         <textarea id="mcpHeaders" rows="2" placeholder="如 X-Name: value"></textarea>
-        <p class="hint">和 Bearer Token 一起发送；一般不用填。</p>
+        <p class="hint">随 Bearer Token 发送，通常无需填写。</p>
       </label>
       <button class="btn soft" id="mcpAdd">
         <svg class="ic sm"><use href="#i-plus"/></svg>添加服务器
@@ -377,7 +358,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
       <label class="field"><span>视频生成接口地址</span>
         <input id="setVideoUrl" placeholder="接口地址">
       </label>
-      <label class="field"><span>钥匙</span>
+      <label class="field"><span>密钥</span>
         <input id="setVideoKey" type="password" autocomplete="off">
       </label>
       <label class="field"><span>模型</span>
@@ -391,7 +372,7 @@ else localStorage.setItem("you-home-splash","v15");}catch(_){}</script>
     <div class="card">
       <h3 class="card-title">数据与备份</h3>
       <p class="hint" id="storageStatus">正在查看存储状态…</p>
-      <p class="hint">记录只存在这台设备上。清缓存或换手机会丢，记得定期导出备份。导出的文件不含钥匙和私藏正文。</p>
+      <p class="hint">记录仅存于本机。清除缓存或更换设备将丢失，请定期导出备份。导出文件不含密钥与私藏正文。</p>
       <p class="hint hidden" id="fileHint">直接打开文件存数据不太稳，建议从网址打开并添加到主屏幕。</p>
       <div class="row">
         <button class="btn soft" id="exportBtn">
