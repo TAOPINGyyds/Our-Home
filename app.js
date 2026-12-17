@@ -68,6 +68,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
   ombreUrl:"", ombreToken:"", ombreHeaders:"", ombreAuto:false,
   ombreWriteCards:true, ombreWriteExplicit:true, ombreWriteDiary:true, ombreWriteEmotion:true,
+  ombreDailyLimit:5,
   proactiveEnabled:true, proactiveStart:"12:00", proactiveEnd:"04:00", proactiveMax:3,
   showTokens:false, ombreConnType:"httpStream", ombreTools:[] };
 let S = {...DEFAULTS};
@@ -1872,12 +1873,59 @@ const ombreServer = () => S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), tok
 function ombreFriendlyError(e){
   return mcpFriendlyError(e, "Ombre") + "待写的东西都留在队列里，没丢；弄好后点「重试」就行。";
 }
+let ombreQueueOpen = false;
 function renderOmbreStatus(){
-  const q = $("#ombreQueueCount"), st = $("#ombreStatus");
+  const q = $("#ombreQueueCount"), st = $("#ombreStatus"), list = $("#ombreQueueList");
+  const cap = S.ombreDailyLimit == null ? 5 : Math.max(0, Math.round(Number(S.ombreDailyLimit) || 0));
+  const sentToday = OC.countSentToday(ombreLedger);
   if(q) q.textContent = ombreQueue.length
-    ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "" : "（自动写回还没开，开了才会发）")
-    : "没有待写回的";
+    ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "" : "（自动写回未开启）")
+      + ` · 今日已写回 ${sentToday} / ${cap} 条`
+    : `待写回队列为空 · 今日已写回 ${sentToday} / ${cap} 条`;
   if(st) st.textContent = ombreStatus;
+  const toggle = $("#ombreQueueToggle");
+  if(toggle){
+    toggle.textContent = ombreQueueOpen ? "收起待写回队列" : "查看待写回队列";
+    toggle.disabled = !ombreQueue.length;
+    toggle.onclick = ()=>{ ombreQueueOpen = !ombreQueueOpen; renderOmbreStatus(); };
+  }
+  const clearBtn = $("#ombreQueueClear");
+  if(clearBtn){
+    clearBtn.disabled = !ombreQueue.length;
+    clearBtn.onclick = async ()=>{
+      if(!confirm("清空待写回队列？队列中的条目将不再写回 Ombre，本机记录不受影响。")) return;
+      const n = ombreQueue.length;
+      for(const item of ombreQueue) await dbDel("ombreQueue", item.id);
+      ombreQueue = []; ombreQueueOpen = false; renderOmbreStatus();
+      logActivity("action", "清空待写回队列", "共 " + n + " 条").catch(()=>{});
+      toast("待写回队列已清空");
+    };
+  }
+  if(list){
+    if(!ombreQueueOpen || !ombreQueue.length){ list.innerHTML = ""; list.classList.add("hidden"); }
+    else{
+      list.classList.remove("hidden");
+      list.innerHTML = ombreQueue.map(item=>`
+        <div class="queue-item">
+          <div class="queue-item-head">
+            <span class="queue-kind">${esc(OC.KIND_LABEL[item.kind] || item.kind || "记忆")}</span>
+            <span class="queue-time">${esc(fmtTime(item.ts))}</span>
+          </div>
+          <p class="queue-title">${esc(item.title || "无题")}</p>
+          <p class="queue-body">${esc(String(item.body || "").replace(/\s+/g, " ").slice(0, 160))}</p>
+          <p class="hint">触发原因：${esc(item.reason || OC.KIND_REASON[item.kind] || "自动写回")}${item.mergedCount > 1 ? " · 已合并 " + item.mergedCount + " 条" : ""}</p>
+          <div class="row"><button class="btn soft queue-del" data-id="${esc(item.id)}">删除此条</button></div>
+        </div>`).join("");
+      list.querySelectorAll(".queue-del").forEach(btn=>btn.onclick = async ()=>{
+        const item = ombreQueue.find(x=>x.id === btn.dataset.id);
+        ombreQueue = ombreQueue.filter(x=>x.id !== btn.dataset.id);
+        await dbDel("ombreQueue", btn.dataset.id);
+        renderOmbreStatus();
+        logActivity("action", "删除待写回条目", item ? item.title : "").catch(()=>{});
+        toast("已删除此条");
+      });
+    }
+  }
 }
 /* 候选入队：先查本地记账和镜像，重复的不入队。返回诊断事件。 */
 async function enqueueOmbreCandidates(cands){
@@ -1890,19 +1938,29 @@ async function enqueueOmbreCandidates(cands){
       continue;
     }
     if(ombreQueue.some(q=>q.hash===c.hash)){
-      events.push({title:c.title, reason:"已在待写队列里"});
+      events.push({title:c.title, reason:"已在待写回队列中"});
       continue;
     }
     const mirrorDup = OC.findNearDuplicate(c.title + "\n" + c.body,
-      ombreMirror.map(m=>m.title + "\n" + m.body));
+      ombreMirror.map(m=>m.title + "\n" + m.body), 0.5);
     if(mirrorDup.dup){
       const row = {hash:c.hash, status:"skipped-duplicate", title:c.title, ts:Date.now(), note:"镜像里已有近似内容"};
       ombreLedger.push(row); await dbPut("ombreLedger", row);
-      events.push({title:c.title, reason:"Ombre 镜像里已有近似的，跳过"});
+      events.push({title:c.title, reason:"Ombre 镜像中已有近似内容，未重复入队"});
+      continue;
+    }
+    // 同日同类/近似条目合并入队，避免同一话题攒出多条
+    const mergeAt = ombreQueue.findIndex(q=>OC.shouldMerge(q, c));
+    if(mergeAt >= 0){
+      const merged = OC.mergeCandidates(ombreQueue[mergeAt], c);
+      await dbDel("ombreQueue", ombreQueue[mergeAt].id);
+      ombreQueue[mergeAt] = merged;
+      await dbPut("ombreQueue", merged);
+      events.push({title:c.title, reason:"已与同日近似条目合并"});
       continue;
     }
     ombreQueue.push(c); await dbPut("ombreQueue", c);
-    events.push({title:c.title, reason: S.ombreAuto && S.ombreUrl ? "已排队写回 Ombre" : "已排队，等联动开启后写回"});
+    events.push({title:c.title, reason: S.ombreAuto && S.ombreUrl ? "已加入待写回队列" : "已加入待写回队列，开启自动写回后发送"});
   }
   renderOmbreStatus();
   return events;
@@ -1939,6 +1997,19 @@ function buildToolArgs(tool, cand){
 }
 let ombreProcessing = false;
 /* 处理队列：先 breath_search 查近似，已有就不重复写；失败保留队列。 */
+/* 发送前合并存量队列：同日提炼卡片/日记/近似条目并为一条，结果记入动向 */
+async function compactOmbreQueue(){
+  const before = ombreQueue.length;
+  const {queue, removed} = OC.mergeQueueCandidates(ombreQueue);
+  if(!removed) return 0;
+  for(const item of ombreQueue) await dbDel("ombreQueue", item.id);
+  ombreQueue = queue;
+  for(const item of ombreQueue) await dbPut("ombreQueue", item);
+  renderOmbreStatus();
+  logActivity("system", "待写回队列合并",
+    `合并前 ${before} 条，合并后 ${ombreQueue.length} 条`).catch(()=>{});
+  return removed;
+}
 async function processOmbreQueue(manual){
   if(ombreProcessing) return [];
   const server = ombreServer();
@@ -1947,9 +2018,16 @@ async function processOmbreQueue(manual){
   ombreProcessing = true;
   const events = [];
   try{
+    await compactOmbreQueue();
+    const remaining = OC.dailyRemaining(S.ombreDailyLimit, ombreLedger);
+    if(remaining <= 0){
+      ombreStatus = "今日写回已达上限，剩余条目留待次日发送。";
+      if(manual) toast(ombreStatus);
+      return events;
+    }
     const tools = await ombreTools(server);
     const byName = Object.fromEntries(tools.map(t=>[t.name, t]));
-    for(const cand of [...ombreQueue].slice(0, 10)){
+    for(const cand of [...ombreQueue].slice(0, remaining)){
       try{
         if(byName.breath_search){
           const found = await mcpCall(server, "tools/call",
@@ -1958,7 +2036,7 @@ async function processOmbreQueue(manual){
           // 搜回来的整段文本按段落切开逐段比，避免整段稀释重叠度
           const segments = foundText.split(/\n{2,}|^[-*]\s+/m).filter(x=>x.trim().length > 8);
           const dup = OC.findNearDuplicate(cand.title + "\n" + cand.body,
-            segments.length ? segments : [foundText]);
+            segments.length ? segments : [foundText], 0.5);
           if(dup.dup){
             const row = {hash:cand.hash, status:"skipped-duplicate", title:cand.title,
               ts:Date.now(), note:"breath_search 查到近似内容"};
@@ -1989,7 +2067,8 @@ async function processOmbreQueue(manual){
       }
     }
     if(events.some(e=>e.reason.startsWith("已写回")))
-      ombreStatus = "最近一次写回成功：" + new Date().toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"});
+      ombreStatus = "最近一次写回成功：" + new Date().toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"})
+        + (ombreQueue.length ? "。剩余 " + ombreQueue.length + " 条留待后续发送。" : "");
   }catch(e){
     ombreStatus = ombreFriendlyError(e);
     if(manual) toast(ombreStatus);
@@ -2404,6 +2483,7 @@ function setupSettingsLayout(){
     <label class="field"><span>摘要整理触发条数</span>
       <input id="setMemEvery" type="number" min="4" max="200" step="1"></label>
     <label class="check-field"><input id="setMemAuto" type="checkbox"><span>摘要自动整理</span></label>
+    ${numField("ombreDailyLimit","每日写回上限",0,20,"自动写回 Ombre 的每日条数上限，超出部分留待次日。设为 0 时暂停发送。默认 5。")}
     ${numField("growthEveryRounds","成长轨迹更新间隔（轮）",10,500,"亦可随做梦更新。")}
     ${numField("growthEverySummaries","成长轨迹更新间隔（摘要次数）",1,50,"摘要为辅助编年层，可关闭。")}`;
   panelEls.memory.appendChild(mem);
@@ -2433,7 +2513,12 @@ function setupSettingsLayout(){
     <label class="check-field"><input type="checkbox" id="ombreWriteDiary"><span>日记写回</span></label>
     <p class="hint" id="ombreQueueCount"></p>
     <p class="hint" id="ombreStatus"></p>
-    <div class="row"><button class="btn soft" id="ombreRetryBtn">重试待写队列</button></div>`;
+    <div class="row">
+      <button class="btn soft" id="ombreQueueToggle">查看待写回队列</button>
+      <button class="btn soft" id="ombreRetryBtn">重试发送</button>
+      <button class="btn danger" id="ombreQueueClear">清空队列</button>
+    </div>
+    <div id="ombreQueueList" class="queue-list hidden"></div>`;
   panelEls.memory.appendChild(ob);
   bindOmbreSettings();
   // 私藏卡（数据页，只显示条数）
@@ -2500,7 +2585,7 @@ function bindOmbreSettings(){
   }
   $("#ombreTestBtn").onclick=()=>testOmbreConnection();
   $("#ombreRetryBtn").onclick=async()=>{
-    if(!ombreQueue.length){ toast("没有待写的"); return; }
+    if(!ombreQueue.length){ toast("待写回队列为空"); return; }
     const events=await processOmbreQueue(true);
     if(events.length) toast(events.map(e=>e.reason).join("；"));
     else if(ombreStatus) toast(ombreStatus);
@@ -2562,12 +2647,14 @@ function bindDiy(){
 function bindMemorySettings(){
   const map={chunkLimit:"chunkLimit",topK2:"topK",cooldownHours:"cooldownHours",
     salienceThreshold:"salienceThreshold",dreamTriggerChunks:"dreamTriggerChunks",
+    ombreDailyLimit:"ombreDailyLimit",
     growthEveryRounds:"growthEveryRounds",growthEverySummaries:"growthEverySummaries"};
   for(const [id,key] of Object.entries(map)){
-    const el=$("#mem-"+id); if(!el)continue; el.value=S[key];
+    const el=$("#mem-"+id); if(!el)continue; el.value=S[key] == null ? 5 : S[key];
     el.oninput=async()=>{ const n=Number(el.value); if(el.value===""||!Number.isFinite(n)) return;
-      S[key]= key==="topK"? (el.value==="" || !Number.isFinite(n)? 6: Math.min(12, Math.max(0, Math.round(n)))): n;
-      el.value=S[key]; await saveSettings();
+      S[key]= key==="topK" ? Math.min(12, Math.max(0, Math.round(n)))
+        : key==="ombreDailyLimit" ? Math.min(20, Math.max(0, Math.round(n))) : n;
+      el.value=S[key]; await saveSettings(); renderOmbreStatus();
       };
   }
   const cd=$("#cooldownEnabled"); cd.checked=S.cooldownEnabled!==false;

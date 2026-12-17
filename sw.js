@@ -1,6 +1,6 @@
 /* 离线打开界面、看本地记录。只缓存界面本身，不缓存任何聊天数据到云端。
    界面文件网络优先：有网就拿最新版，没网才用缓存，避免旧界面被缓存钉死。 */
-const CACHE = "you-home-v17";
+const CACHE = "you-home-v18";
 const SHELL = ["./", "index.html", "style.css", "app.js", "memory-core.js", "ombre-core.js", "chat-core.js", "action-core.js", "manifest.webmanifest",
                "icons/icon-192.png", "icons/icon-512.png", "icon.svg"];
 

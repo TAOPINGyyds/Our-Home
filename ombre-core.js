@@ -56,7 +56,8 @@ function findNearDuplicate(candidateText, existingTexts, threshold) {
 }
 
 /* ---------- 写回候选 ---------- */
-const KIND_LABEL = { card: "提炼卡", explicit: "明确记住", diary: "日记", emotion: "情绪时刻" };
+const KIND_LABEL = { card: "提炼卡片", explicit: "显式记忆", diary: "日记", emotion: "高情绪时刻" };
+const KIND_REASON = { card: "提炼卡片", explicit: "显式指令", diary: "日记保存", emotion: "高情绪时刻" };
 function makeCandidate(input) {
   const kind = input.kind || "card";
   const title = String(input.title || "").trim().slice(0, 60) || (KIND_LABEL[kind] || "记忆");
@@ -70,64 +71,86 @@ function makeCandidate(input) {
     tool: kind === "diary" ? "grow" : "hold",
     content: title + "\n" + body + "\n" + sourceMark,
     sourceMark, source: input.source || "", ts: input.ts || Date.now(),
-    attempts: 0, lastError: "",
+    reason: input.reason || KIND_REASON[kind] || "自动写回",
+    mergedCount: input.mergedCount || 1,
+    attempts: input.attempts || 0, lastError: input.lastError || "",
   };
 }
-const REMEMBER_RE = /(?:请|要|千万|一定)?(?:记住|记下来|记一下|别忘了|别忘记|不要忘|别忘)/;
-const PROBE_ONLY_RE = /还记得|记不记得|记得吗|记得不/;
+/* 显式指令只认「记住 / 记下来 / 别忘了」三种明确说法；
+   疑问句（「你别忘了吗」「记住吗？」）与探查句（「还记得吗」）不触发。
+   指令在句首且带具体内容时，句尾的「好吗」不影响触发。 */
+const REMEMBER_RE = /(?:请|千万|一定要?)?(?:记住|记下来|别忘了)/;
 function explicitCandidate(userText, opts) {
   opts = opts || {};
   const t = String(userText || "").trim();
   if (!t || !REMEMBER_RE.test(t)) return null;
-  // 纯探查句（“你还记得吗”）不是指令；但“记住…，还记得吗”仍算指令
-  const withoutProbe = t.replace(/你?还记得吗|记不记得|记得吗/g, "");
-  if (!REMEMBER_RE.test(withoutProbe)) return null;
-  if (PROBE_ONLY_RE.test(t) && t.length < 12) return null;
+  const at = t.search(REMEMBER_RE);
+  if (at > 2 && !/[，,。；;：:]/.test(t[at - 1] || "")) return null; // 转述句中的「记住」不算指令
+  if (/(?:记住|记下来|别忘了)\s*(?:吗|么|？|\?)/.test(t)) return null;
+  const isQuestion = /[？?]\s*$/.test(t) || /吗[。？?！!]*\s*$/.test(t);
+  const directiveFirst = /^(?:请|千万|一定要?)?(?:记住|记下来|别忘了)[，,：:]/.test(t);
+  if (isQuestion && !directiveFirst) return null;
   let content = t
-    .replace(/^.*?(?:记住|记下来|记一下|别忘了|别忘记|不要忘|别忘)[，,：:\s]*/, "")
+    .replace(/^.*?(?:记住|记下来|别忘了)[，,：:\s]*/, "")
     .replace(/[。！!]+$/, "").trim();
-  if (content.length < 2) content = t;
+  if (content.length < 2 || content === t) return null;
   return makeCandidate({
     kind: "explicit",
     title: content.slice(0, 36),
     body: content,
-    tags: ["明确记住"], source: "chat", ts: opts.ts,
+    tags: ["显式记忆"], source: "chat", ts: opts.ts, reason: "显式指令",
   });
 }
 const STRONG_EMOTION = ["我爱你", "爱你", "想你", "想念", "哭", "难过", "委屈", "害怕", "生气", "吵架", "和好",
   "对不起", "承诺", "约定", "永远", "一辈子", "纪念日", "生日", "第一次", "分开", "离开", "嫉妒", "吃醋",
   "心疼", "感动", "幸福", "孤独", "寂寞", "安心", "别走", "等你", "回来"];
+function emotionHits(text) {
+  const t = String(text || "");
+  return STRONG_EMOTION.filter(w => t.includes(w));
+}
 function emotionScore(text) {
   const t = String(text || "");
-  let s = 0;
-  for (const w of STRONG_EMOTION) if (t.includes(w)) s += 0.22;
-  s += Math.min(0.2, (t.match(/[！!]/g) || []).length * 0.05);
+  let s = emotionHits(t).length * 0.18;
+  s += Math.min(0.1, (t.match(/[！!]/g) || []).length * 0.03);
   return Math.min(1, s);
 }
+/* 具体事件 / 人物 / 决定标记：纯语气与日常亲昵不触发写回 */
+const CONCRETE_RE = /今天|昨天|明天|刚才|刚刚|那天|以后|将来|决定|答应|约定|承诺|第一次|生日|纪念日|搬家|回家|出门|见面|吵架|和好|分开|离开|回来|生病|医院|工作|学校|考试|结婚|在一起|分手|道歉|对不起|等你|别走|陪我|陪你|一起去|订了|买了|去了|哭了|\d{1,2}月\d{1,2}日|\d{4}年/;
 function emotionCandidate(userText, replyText, opts) {
   opts = opts || {};
-  const score = Math.max(emotionScore(userText), emotionScore(replyText) * 0.9);
-  const threshold = opts.threshold == null ? 0.5 : opts.threshold;
-  if (score < threshold) return null;
+  const user = String(userText || ""), reply = String(replyText || "");
+  const userHits = emotionHits(user);
+  const replyOnlyHits = emotionHits(reply).filter(w => !userHits.includes(w));
+  const hits = [...userHits, ...replyOnlyHits];
+  // 幽的回复只作佐证（半权重），避免他复述亲昵话术就触发
+  const score = Math.min(1, userHits.length * 0.18 + replyOnlyHits.length * 0.09
+    + Math.min(0.06, ((user + reply).match(/[！!]/g) || []).length * 0.02));
+  const threshold = opts.threshold == null ? 0.66 : opts.threshold;
+  if (hits.length < 3 || score < threshold) return null;
+  if (!CONCRETE_RE.test(user + reply)) return null;
+  const substantive = (user + reply).replace(/[\s，。！？、；：…~～啊呀呢吧嘛哦嗯哈]+/g, "");
+  if (substantive.length < 14) return null;
   const nameMe = opts.nameMe || "七道", nameYou = opts.nameYou || "幽";
   const excerpt = [
-    userText ? nameMe + "：" + String(userText).trim().slice(0, 140) : "",
-    replyText ? nameYou + "：" + String(replyText).trim().slice(0, 140) : "",
+    userText ? nameMe + "：" + user.trim().slice(0, 140) : "",
+    replyText ? nameYou + "：" + reply.trim().slice(0, 140) : "",
   ].filter(Boolean).join("\n");
   if (!excerpt) return null;
   return makeCandidate({
     kind: "emotion",
-    title: "情绪时刻 · " + String(userText || replyText).trim().slice(0, 28),
-    body: excerpt, tags: ["情绪时刻"], source: "chat", ts: opts.ts,
+    title: "高情绪时刻 · " + String(userText || replyText).trim().slice(0, 28),
+    body: excerpt, tags: ["高情绪时刻"], source: "chat", ts: opts.ts,
+    reason: "高情绪时刻（" + hits.slice(0, 5).join("、") + "）",
   });
 }
 function cardCandidate(mem, opts) {
   opts = opts || {};
   if (!mem || !String(mem.body || "").trim()) return null;
   return makeCandidate({
-    kind: "card", title: mem.title || "记忆卡",
+    kind: "card", title: mem.title || "提炼卡片",
     body: String(mem.body).trim().slice(0, 1200),
     tags: mem.tags || [], source: mem.source || "dream", ts: opts.ts || mem.ts,
+    reason: mem.origin === "dream" || (mem.source || "dream") === "dream" ? "做梦提炼" : "摘要提炼",
   });
 }
 function diaryCandidate(diary, opts) {
@@ -138,13 +161,78 @@ function diaryCandidate(diary, opts) {
     title: (diary.kind === "letter" ? "信 · " : "日记 · ") + (diary.title || "无题"),
     body: String(diary.body).trim().slice(0, 4000),
     tags: [diary.kind === "letter" ? "信" : "日记"], source: "diary",
-    ts: opts.ts || diary.ts,
+    ts: opts.ts || diary.ts, reason: "日记保存",
   });
 }
 /* 记账：哈希已发送/已判定重复，就不再发 */
 function ledgerStatus(hash, ledger) {
   const row = (ledger || []).find(r => r.hash === hash);
   return row ? row.status : "";
+}
+
+/* ---------- 队列合并与每日限额 ----------
+   同日提炼卡片合并为一条；同日日记只保留最新版；
+   其余同日且内容近似的合并，正文并集保留，不丢内容。 */
+function localDayKey(ts) {
+  const d = new Date(ts || Date.now());
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+    + "-" + String(d.getDate()).padStart(2, "0");
+}
+const KIND_PRIORITY = { explicit: 4, diary: 3, card: 2, emotion: 1 };
+function mergeCandidates(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const [keep, other] = (KIND_PRIORITY[a.kind] || 0) >= (KIND_PRIORITY[b.kind] || 0) ? [a, b] : [b, a];
+  let body;
+  if (a.kind === "diary" && b.kind === "diary") {
+    body = (a.ts >= b.ts ? a : b).body; // 同日日记以最新版为准
+  } else if (normalizeText(keep.body).includes(normalizeText(other.body).slice(0, 60))
+      && normalizeText(other.body).length >= 12) {
+    body = keep.body;
+  } else if (normalizeText(other.body).includes(normalizeText(keep.body).slice(0, 60))
+      && normalizeText(keep.body).length >= 12) {
+    body = other.body;
+  } else {
+    body = keep.body + "\n" + other.body;
+  }
+  const reasons = [...new Set([a.reason || KIND_REASON[a.kind], b.reason || KIND_REASON[b.kind]].filter(Boolean))];
+  return makeCandidate({
+    kind: keep.kind,
+    title: keep.kind === "card" && (a.kind === "card" && b.kind === "card")
+      ? "提炼卡片 · " + localDayKey(Math.max(a.ts || 0, b.ts || 0)) : keep.title,
+    body: body.slice(0, 4000),
+    tags: [...(a.tags || []), ...(b.tags || [])],
+    source: keep.source, ts: Math.max(a.ts || 0, b.ts || 0),
+    reason: reasons.join("；"),
+    mergedCount: (a.mergedCount || 1) + (b.mergedCount || 1),
+    attempts: Math.max(a.attempts || 0, b.attempts || 0),
+  });
+}
+function shouldMerge(a, b) {
+  if (localDayKey(a.ts) !== localDayKey(b.ts)) return false;
+  if (a.hash === b.hash) return true;
+  if (a.kind === "card" && b.kind === "card") return true;
+  if (a.kind === "diary" && b.kind === "diary") return true;
+  return textOverlap(a.title + "\n" + a.body, b.title + "\n" + b.body) >= 0.42;
+}
+function mergeQueueCandidates(queue) {
+  const out = [];
+  let removed = 0;
+  for (const cand of [...(queue || [])].sort((x, y) => (x.ts || 0) - (y.ts || 0))) {
+    if (!cand || !cand.body) { removed++; continue; }
+    const i = out.findIndex(q => shouldMerge(q, cand));
+    if (i >= 0) { out[i] = mergeCandidates(out[i], cand); removed++; }
+    else out.push(cand);
+  }
+  return { queue: out, removed };
+}
+function countSentToday(ledger, now) {
+  const today = localDayKey(now || Date.now());
+  return (ledger || []).filter(r => r.status === "sent" && localDayKey(r.ts) === today).length;
+}
+function dailyRemaining(limit, ledger, now) {
+  const cap = limit == null ? 5 : Math.max(0, Math.round(Number(limit) || 0));
+  return Math.max(0, cap - countSentToday(ledger, now));
 }
 
 /* ---------- Ombre 备份解析（镜像只读） ---------- */
@@ -327,8 +415,10 @@ function syncOmbreConfig(settings, source) {
 const api = {
   isOmbreServer, findOmbreEntry, syncOmbreConfig,
   hashText, normalizeText, tokenSet, textOverlap, findNearDuplicate,
-  KIND_LABEL, makeCandidate, explicitCandidate, emotionScore, emotionCandidate,
-  cardCandidate, diaryCandidate, ledgerStatus,
+  KIND_LABEL, KIND_REASON, makeCandidate, explicitCandidate, emotionScore, emotionHits,
+  emotionCandidate, cardCandidate, diaryCandidate, ledgerStatus,
+  localDayKey, mergeCandidates, shouldMerge, mergeQueueCandidates,
+  countSentToday, dailyRemaining,
   parseFrontmatter, parseTags, parseOmbreText, stripSecrets, buildOpenExport,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;

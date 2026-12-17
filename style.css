@@ -295,6 +295,15 @@ html[data-theme="b"] .msg.me .body{ border-radius:22px; padding:10px 18px; }
 .row{ display:flex; gap:10px; flex-wrap:wrap; margin-top:var(--s4); }
 .row>*{ flex:1; min-width:140px; }
 .row .btn{ justify-content:center; }
+.queue-list{ margin-top:var(--s4); display:flex; flex-direction:column; gap:var(--s3); }
+.queue-item{ border:1px solid var(--line-soft); border-radius:var(--r-md); padding:var(--s4); min-width:0; }
+.queue-item-head{ display:flex; justify-content:space-between; gap:var(--s3); font-size:var(--fs-small); color:var(--muted); }
+.queue-kind{ color:var(--accent-deep, var(--accent)); font-weight:500; }
+.queue-time{ font-variant-numeric:tabular-nums; white-space:nowrap; }
+.queue-title{ margin-top:var(--s2); font-size:15px; font-weight:500; color:var(--ink); overflow-wrap:anywhere; }
+.queue-body{ margin-top:var(--s1, 4px); font-size:var(--fs-small); line-height:1.7; color:var(--muted); overflow-wrap:anywhere; }
+.queue-item .row{ margin-top:var(--s3); }
+.queue-item .row>*{ flex:0 1 auto; min-width:0; }
 .btn{
   display:inline-flex; align-items:center; justify-content:center; gap:7px;
   border-radius:var(--r-pill); padding:10px 20px;
