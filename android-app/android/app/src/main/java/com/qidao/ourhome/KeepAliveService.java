@@ -20,7 +20,7 @@ public class KeepAliveService extends Service {
       .setContentTitle("幽在家").setContentText("点开回到聊天")
       .setSmallIcon(R.mipmap.ic_launcher).setContentIntent(pi)
       .setOngoing(true).setPriority(NotificationCompat.PRIORITY_LOW).build();
-    if(Build.VERSION.SDK_INT>=34) startForeground(1001,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+    if(Build.VERSION.SDK_INT>=34) startForeground(1001,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     else startForeground(1001,n);
     running=true;
     return START_STICKY;
