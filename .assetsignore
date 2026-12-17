@@ -1,0 +1,5 @@
+# Cloudflare Workers 静态资源排除清单（不影响 GitHub Pages）
+wrangler.jsonc
+.assetsignore
+README.md
+.github

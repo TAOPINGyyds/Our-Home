@@ -1,0 +1,10 @@
+{
+  // Our-Home · Cloudflare Workers 静态托管配置
+  // 纯静态单页应用，仓库根目录即站点根目录。
+  "name": "our-home",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": ".",
+    "not_found_handling": "single-page-application"
+  }
+}
