@@ -175,7 +175,7 @@ setInterval(applyTheme, 5*60*1000);
 function avatarHTML(who){
   const src = who==="you" ? S.avatarYou : S.avatarMe;
   const ch = esc(((who==="you"?S.nameYou:S.nameMe)||"幽").slice(0,1));
-  return src ? `<img src="${src}" alt="">` : ch;
+  return src ? `<img class="avatar-img" src="${src}" alt="">` : ch;
 }
 function renderAvatars(){
   $("#topAvatar").innerHTML = avatarHTML("you");
@@ -192,8 +192,11 @@ async function setAvatar(who, file){
   const c = document.createElement("canvas"); c.width = c.height = 256;
   c.getContext("2d").drawImage(img, (img.naturalWidth-side)/2, (img.naturalHeight-side)/2, side, side, 0, 0, 256, 256);
   URL.revokeObjectURL(url);
-  if(who==="you") S.avatarYou = c.toDataURL("image/jpeg", .85); else S.avatarMe = c.toDataURL("image/jpeg", .85);
-  await saveSettings(); renderAvatars(); renderMessages();
+  // WebP/PNG 保留透明通道；JPEG 会把透明底填成黑/白，不能用。
+  let data = c.toDataURL("image/webp", .88);
+  if(!data.startsWith("data:image/webp")) data = c.toDataURL("image/png");
+  if(who==="you") S.avatarYou = data; else S.avatarMe = data;
+  await saveSettings(); renderAvatars(); renderMessages(); if(typeof syncDrawer==="function") syncDrawer();
   const pa=$("#profileAvatar"); if(pa) pa.innerHTML = avatarHTML(who);
   toast("头像已更新，仅存于本机");
 }

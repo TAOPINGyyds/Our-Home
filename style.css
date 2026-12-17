@@ -1066,3 +1066,7 @@ html[data-show-avatar="0"] .fold-tool.system-line{ margin-left:0; }
 .drawer-nav button.active{ background:color-mix(in srgb, var(--drawer-accent,var(--accent)) 12%, transparent);
   color:var(--drawer-accent,var(--accent-deep)); }
 .drawer-nav button.active .ic{ color:var(--drawer-accent,var(--accent-deep)); }
+
+/* 图片头像（尤其透明底 PNG/WebP）：容器不垫底色圆，透明处透出页面背景 */
+.avatar:has(> .avatar-img){ background:transparent; border-color:transparent; }
+.avatar .avatar-img{ border-radius:50%; background:transparent; }
