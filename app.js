@@ -72,6 +72,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   showTokens:false, ombreConnType:"httpStream", ombreTools:[] };
 let S = {...DEFAULTS};
 let settingsLoaded = false;
+let ombreSyncConflict = false; // 启动迁移时两份配置冲突，动向里记一笔
 function readLocalSettings(){
   try{ const v = JSON.parse(localStorage.getItem("you-home-settings") || "{}");
     return v && typeof v==="object" ? v : {}; }catch(_){ return {}; }
@@ -90,12 +91,13 @@ async function loadSettings(){
   S = ChatCore.mergeSettings(DEFAULTS, fromLocal, fromDb);
   if(!Array.isArray(S.mcpServers)) S.mcpServers = [];
   if(!Array.isArray(S.ombreTools)) S.ombreTools = [];
-  // 旧版“做梦写回 MCP”迁移到 Ombre 联动：地址/令牌从第一个 MCP 服务器借，开关保持原样
-  if(!S.ombreUrl && S.mcpServers[0]){
-    S.ombreUrl = S.mcpServers[0].url || "";
-    if(!S.ombreToken) S.ombreToken = S.mcpServers[0].token || "";
-    if(S.writebackMcp) S.ombreAuto = true;
-  }
+  // MCP 列表里的 Ombre 与联动区共用一份配置：只配过一处就自动补齐另一处，
+  // 两份冲突以 MCP 那份为准（动向记一笔，见 boot）。用户不用配两遍。
+  try{
+    const r = window.OmbreCore.syncOmbreConfig(S, "load");
+    if(r.conflict) ombreSyncConflict = true;
+    if(r.changed) saveSettingsLocal();
+  }catch(_){}
   settingsLoaded = true;
 }
 let settingsSaveTimer = null, settingsDirty = false;
@@ -1671,9 +1673,33 @@ async function cacheMcpTools(server, tools){
   const slim = slimTools(tools);
   const entry = (S.mcpServers||[]).find(x=>x.name===server.name && x.url===server.url);
   if(entry) entry.tools = slim;
-  if(server.name==="Ombre" && S.ombreUrl && server.url===S.ombreUrl.trim()) S.ombreTools = slim;
+  // Ombre 的工具缓存两处共用
+  if(OC.isOmbreServer(server, S.ombreUrl)){
+    S.ombreTools = slim;
+    const ob = OC.findOmbreEntry(S); if(ob) ob.tools = slim;
+  }
   await saveSettings();
   return slim;
+}
+/* MCP 配置与 Ombre 联动共用一份：改一处，另一处立刻跟上 */
+function syncOmbreFrom(source){
+  try{ OC.syncOmbreConfig(S, source); }catch(_){}
+  renderOmbreSyncState();
+}
+function renderOmbreSyncState(){
+  const el = $("#ombreSyncState"); if(!el) return;
+  el.textContent = S.ombreUrl
+    ? "已与 MCP 配置同步：这里和「API 设置 · MCP 服务器」里是同一份，改哪边都行，不用配两遍。"
+    : "还没配 Ombre。在这里填，或去「API 设置 · MCP 服务器」里加一个叫 Ombre 的，两边自动同步，只配一次。";
+}
+/* MCP 那边改了 Ombre，把联动区输入框刷新成新值（正在打字的不打扰） */
+function refreshOmbreFields(){
+  const url=$("#ombreUrl"), conn=$("#ombreConnType"), hdrs=$("#ombreHeaders"), token=$("#ombreToken");
+  if(url && document.activeElement!==url) url.value = S.ombreUrl||"";
+  if(conn) conn.value = S.ombreConnType||"httpStream";
+  if(hdrs && document.activeElement!==hdrs) hdrs.value = S.ombreHeaders||"";
+  if(token && !token.value) token.placeholder = maskKey(S.ombreToken)+"（填新的会覆盖）";
+  renderOmbreSyncState(); renderOmbreStatus();
 }
 async function fetchMcpTools(server){
   await mcpSession(server);
@@ -1713,13 +1739,19 @@ function renderMcpServers(){
     ? "选一个服务器，看看它有哪些工具，或直接调用。" : "还没配置 MCP 服务器，去「设置」里添加。";
   $("#mcpServerList").innerHTML = S.mcpServers.map((s,i)=>`
     <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · ${esc(s.connType||"httpStream")} · Bearer Token ${maskKey(s.token)}</p>
+    ${OC.isOmbreServer(s, S.ombreUrl) ? '<p class="hint">已与「记忆设置 · Ombre 联动」同步，同一份配置。</p>' : ""}
     <p class="hint">${s.tools && s.tools.length ? "已缓存 "+s.tools.length+" 个工具，聊天时幽看得见："+esc(s.tools.map(t=>t.name).join("、")) : "还没缓存工具清单，点「测试连接」拉一次，之后聊天时幽就看得见工具名了。"}</p>
     <div class="row"><button class="btn soft" data-mcp-test="${i}">测试连接</button>
     <button class="btn soft" data-mcp-edit="${i}">编辑</button>
     <button class="btn danger" data-mcp-del="${i}">删除</button></div>
     <p class="hint" data-mcp-test-result="${i}"></p></div>`).join("");
   $$("[data-mcp-del]").forEach(b => b.onclick = async ()=>{
-    S.mcpServers.splice(Number(b.dataset.mcpDel),1); await saveSettings(); renderMcpServers();
+    const srv = S.mcpServers[Number(b.dataset.mcpDel)];
+    const isOb = srv && OC.isOmbreServer(srv, S.ombreUrl);
+    if(isOb && !confirm("删掉 Ombre 吗？记忆设置里的 Ombre 联动用的是同一份配置，会一起断开（待写的队列和已记的记忆不受影响）。")) return;
+    S.mcpServers.splice(Number(b.dataset.mcpDel),1);
+    if(isOb){ S.ombreUrl=""; S.ombreToken=""; S.ombreHeaders=""; S.ombreTools=[]; ombreToolsCache=null; }
+    await saveSettings(); renderMcpServers(); refreshOmbreFields();
   });
   $$("[data-mcp-edit]").forEach(b => b.onclick = ()=>{
     const s = S.mcpServers[Number(b.dataset.mcpEdit)]; if(!s) return;
@@ -1755,12 +1787,17 @@ $("#mcpAdd").onclick = async ()=>{
   const exist = S.mcpServers.findIndex(x=>x.name===name);
   const entry = {name,url,connType,headers,
     token: token || (exist>=0 ? S.mcpServers[exist].token : "")};
-  if(exist>=0) S.mcpServers[exist] = entry; else S.mcpServers.push(entry);
+  if(exist>=0){ entry.tools = S.mcpServers[exist].tools || []; S.mcpServers[exist] = entry; }
+  else S.mcpServers.push(entry);
   mcpSessions.delete(url);
+  const isOb = OC.isOmbreServer(entry, S.ombreUrl);
+  if(isOb){ syncOmbreFrom("mcp"); ombreToolsCache=null; }
   await saveSettings(); await flushSettings();
   $("#mcpName").value=$("#mcpUrl").value=$("#mcpToken").value=$("#mcpHeaders").value="";
   try{ localStorage.removeItem("you-home-mcp-draft"); }catch(_){}
-  renderMcpServers(); toast(exist>=0 ? "MCP 服务器改好了，点「测试连接」验一下" : "MCP 服务器加好了，点「测试连接」验一下");
+  renderMcpServers(); if(isOb) refreshOmbreFields();
+  toast(isOb ? "Ombre 配好了，记忆设置里的联动区已同步，不用再填一遍。点「测试连接」验一下"
+    : (exist>=0 ? "MCP 服务器改好了，点「测试连接」验一下" : "MCP 服务器加好了，点「测试连接」验一下"));
 };
 /* MCP 表单草稿：填一半退后台回来不丢（令牌不存草稿） */
 function setupMcpDraft(){
@@ -1972,6 +2009,7 @@ async function testOmbreConnection(){
     if(box) box.textContent = "连上了。可用工具：" + (names.join("、") || "（没有公布）")
       + (missing.length ? "。注意：没看到 " + missing.join("、") + "，写回可能用不了。" : "。写回需要的工具都在。");
     ombreStatus = "连接正常";
+    syncOmbreFrom("ombre"); await saveSettings(); renderMcpServers();
     logActivity("system", "Ombre 测试连接成功", "工具："+names.join("、")).catch(()=>{});
   }catch(e){
     logActivity("system", "Ombre 测试连接失败", ombreFriendlyError(e)).catch(()=>{});
@@ -2363,7 +2401,8 @@ function setupSettingsLayout(){
   // Ombre 联动卡
   const ob=document.createElement("div"); ob.className="card";
   ob.innerHTML=`<h3 class="card-title">Ombre 联动</h3>
-    <p class="hint">Ombre 管精选长期记忆，这里管原文现场。提炼好的卡片、你说“记住”的、情绪强烈的时刻和日记会自动写回，写之前先查重。</p>
+    <p class="hint">分工是这样：「API 设置」里的 MCP 配置是幽能调用的工具箱；这里是应用自动帮幽写回记忆的规则——提炼好的卡片、你说“记住”的、情绪强烈的时刻和日记，查重、排队后自动写回 Ombre。Ombre 管精选长期，这里管原文现场。</p>
+    <p class="hint" id="ombreSyncState"></p>
     <label class="field"><span>Ombre 的 MCP 主机地址</span>
       <input id="ombreUrl" placeholder="如 https://…/mcp"></label>
     <label class="field"><span>连接类型</span>
@@ -2433,15 +2472,15 @@ function bindOmbreSettings(){
   if(!url) return;
   const conn=$("#ombreConnType"), hdrs=$("#ombreHeaders");
   if(conn){ conn.value=S.ombreConnType||"httpStream";
-    conn.onchange=async()=>{ S.ombreConnType=conn.value; ombreToolsCache=null; await saveSettings(); }; }
+    conn.onchange=async()=>{ S.ombreConnType=conn.value; ombreToolsCache=null; syncOmbreFrom("ombre"); await saveSettings(); renderMcpServers(); }; }
   if(hdrs){ hdrs.value=S.ombreHeaders||"";
-    hdrs.oninput=async()=>{ S.ombreHeaders=hdrs.value; ombreToolsCache=null; await saveSettings(); }; }
+    hdrs.oninput=async()=>{ S.ombreHeaders=hdrs.value; ombreToolsCache=null; syncOmbreFrom("ombre"); await saveSettings(); }; }
   url.value=S.ombreUrl||"";
-  url.oninput=async()=>{ S.ombreUrl=url.value.trim(); ombreToolsCache=null; await saveSettings(); renderOmbreStatus(); };
+  url.oninput=async()=>{ S.ombreUrl=url.value.trim(); ombreToolsCache=null; syncOmbreFrom("ombre"); await saveSettings(); renderOmbreStatus(); renderMcpServers(); };
   token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
-  token.oninput=async()=>{ if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); } };
+  token.oninput=async()=>{ if(token.value.trim()){ S.ombreToken=token.value.trim(); syncOmbreFrom("ombre"); await saveSettings(); } };
   token.onchange=async()=>{
-    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); await flushSettings(); toast("令牌存好了，只在这台设备上"); }
+    if(token.value.trim()){ S.ombreToken=token.value.trim(); await saveSettings(); syncOmbreFrom("ombre"); await saveSettings(); await flushSettings(); renderMcpServers(); toast("令牌存好了，只在这台设备上，MCP 配置那边也同步了"); }
     token.value=""; token.placeholder=maskKey(S.ombreToken)+"（填新的会覆盖）";
   };
   for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
@@ -2457,7 +2496,7 @@ function bindOmbreSettings(){
     if(events.length) toast(events.map(e=>e.reason).join("；"));
     else if(ombreStatus) toast(ombreStatus);
   };
-  renderOmbreStatus();
+  renderOmbreStatus(); renderOmbreSyncState();
 }
 function bindDiy(){
   for(const key of ["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize","diyMsgPadding","diyAvatarGap","diyBubbleMax"]){
@@ -3165,6 +3204,8 @@ async function bootStep(name, fn, errors){
   await bootStep("记忆碎片", loadChunks, errors);
   await bootStep("Ombre 联动", loadOmbre, errors);
   await bootStep("动向记录", loadActivity, errors);
+  if(ombreSyncConflict){ ombreSyncConflict=false;
+    logActivity("system", "Ombre 配置已统一", "MCP 配置和联动区之前填了两份不一样的，已以 MCP 那份为准，两处现在共用一份，不用再配。").catch(()=>{}); }
   await bootStep("提醒", loadReminders, errors);
   await bootStep("聊天记录", loadMessages, errors);
   clearTimeout(skelTimer);

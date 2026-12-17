@@ -258,7 +258,74 @@ function buildOpenExport(data, exportedAt) {
   return { json, markdown: lines.join("\n") };
 }
 
+/* ---------- MCP 配置与 Ombre 联动共用一份 ----------
+   MCP 列表里的 Ombre 服务器和联动区的地址/令牌/连接类型/请求头
+   是同一份配置的两个入口，任一处改、另一处跟着变，用户只配一次。
+   source: "mcp"（刚改了 MCP 列表）/ "ombre"（刚改了联动区）/
+           "load"（启动迁移：只有一份有值就补齐另一份；
+                    两份都有且不一致，以 MCP 那份为准并报 conflict） */
+function isOmbreServer(srv, ombreUrl) {
+  if (!srv) return false;
+  if (/ombre/i.test(srv.name || "")) return true;
+  if (/ombre/i.test(srv.url || "")) return true;
+  const u = String(ombreUrl || "").trim();
+  return !!(u && String(srv.url || "").trim() === u);
+}
+function findOmbreEntry(settings) {
+  const list = (settings && settings.mcpServers) || [];
+  return list.find(s => isOmbreServer(s, settings.ombreUrl)) || null;
+}
+function syncOmbreConfig(settings, source) {
+  const S = settings || {};
+  if (!Array.isArray(S.mcpServers)) S.mcpServers = [];
+  if (!Array.isArray(S.ombreTools)) S.ombreTools = [];
+  let entry = findOmbreEntry(S);
+  let changed = false, conflict = false;
+  const set = (obj, k, v) => { if (obj[k] !== v) { obj[k] = v; changed = true; } };
+  const fromEntry = () => { // MCP 列表 -> 联动区
+    if (!entry) return;
+    if (entry.url) set(S, "ombreUrl", String(entry.url).trim());
+    if (entry.token) set(S, "ombreToken", entry.token);
+    set(S, "ombreConnType", entry.connType || "httpStream");
+    set(S, "ombreHeaders", entry.headers || "");
+    if (entry.tools && entry.tools.length) set(S, "ombreTools", entry.tools);
+    else if (S.ombreTools.length && entry.url === S.ombreUrl) set(entry, "tools", S.ombreTools);
+  };
+  const fromOmbre = () => { // 联动区 -> MCP 列表
+    const url = String(S.ombreUrl || "").trim();
+    if (!url) return;
+    if (!entry) {
+      entry = { name: "Ombre", url, token: S.ombreToken || "",
+        connType: S.ombreConnType || "httpStream", headers: S.ombreHeaders || "",
+        tools: S.ombreTools || [] };
+      S.mcpServers.push(entry); changed = true; return;
+    }
+    set(entry, "url", url);
+    if (S.ombreToken) set(entry, "token", S.ombreToken);
+    set(entry, "connType", S.ombreConnType || "httpStream");
+    set(entry, "headers", S.ombreHeaders || "");
+    if (S.ombreTools.length) set(entry, "tools", S.ombreTools);
+    else if (entry.tools && entry.tools.length) set(S, "ombreTools", entry.tools);
+  };
+  if (source === "mcp") fromEntry();
+  else if (source === "ombre") fromOmbre();
+  else { // load 迁移
+    const hasOmbre = !!String(S.ombreUrl || "").trim();
+    if (entry && hasOmbre) {
+      const urlDiff = String(entry.url || "").trim() !== String(S.ombreUrl).trim();
+      const tokenDiff = !!(entry.token && S.ombreToken && entry.token !== S.ombreToken);
+      if (urlDiff || tokenDiff) conflict = true; // 以 MCP 那份为准
+      fromEntry();
+      if (!entry.token && S.ombreToken) set(entry, "token", S.ombreToken);
+    } else if (entry) fromEntry();
+    else if (hasOmbre) fromOmbre();
+    if (S.writebackMcp && S.ombreUrl) set(S, "ombreAuto", true);
+  }
+  return { changed, conflict, entry: entry || null };
+}
+
 const api = {
+  isOmbreServer, findOmbreEntry, syncOmbreConfig,
   hashText, normalizeText, tokenSet, textOverlap, findNearDuplicate,
   KIND_LABEL, makeCandidate, explicitCandidate, emotionScore, emotionCandidate,
   cardCandidate, diaryCandidate, ledgerStatus,
