@@ -6,6 +6,7 @@ const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const fmtTime = t => new Date(t).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+function buzz(ms){ if(S.haptics!==false && navigator.vibrate) try{ navigator.vibrate(ms||8); }catch(_){} }
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove("hidden"); setTimeout(()=>t.classList.add("hidden"), 3200); }
 
 /* ---------- IndexedDB ---------- */
@@ -49,7 +50,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   salienceThreshold:0.05, dreamTriggerChunks:60, growthEveryRounds:50, growthEverySummaries:5,
   diyFontSize:15, diyLineHeight:1.65, diyBubbleRadius:18, diyMsgGap:22, diyAvatarSize:32,
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
-  replyStyle:"short",
+  replyStyle:"short", haptics:true,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
@@ -99,6 +100,7 @@ function applyTheme(){
   document.documentElement.dataset.font = S.fontScale || "standard"; applyAppearance();
   document.querySelector('meta[name="theme-color"]').content =
     t==="c" ? "#221a15" : t==="b" ? "#ffffff" : "#faf6ec";
+  document.documentElement.style.colorScheme = t==="c" ? "dark" : "light";
 }
 setInterval(applyTheme, 5*60*1000);
 function avatarHTML(who){
@@ -142,11 +144,11 @@ async function setReplyStyle(style){
   S.replyStyle = style === "whole" ? "whole" : "short";
   await saveSettings(); renderReplyStyleBtn(); renderMessages();
 }
-$("#replyStyleBtn").onclick = () => {
+$("#replyStyleBtn").onclick = () => { buzz();
   setReplyStyle(S.replyStyle === "whole" ? "short" : "whole");
   toast(S.replyStyle === "whole" ? "回复样子：整段（做事方便）" : "回复样子：日常短句");
 };
-$("#themeBtn").onclick = () => {
+$("#themeBtn").onclick = () => { buzz();
   const order = ["auto","a","b","c"];
   S.theme = order[(order.indexOf(S.theme)+1)%4];
   $("#setTheme").value = S.theme; saveSettings(); applyTheme();
@@ -154,9 +156,37 @@ $("#themeBtn").onclick = () => {
 };
 
 /* ---------- 页签 ---------- */
+const PAGE_ORDER = ["chat","memory","diary","settings"];
+let currentPage = "chat";
+function goPage(name, animate=true){
+  if(!PAGE_ORDER.includes(name)) name = "chat";
+  const dir = PAGE_ORDER.indexOf(name) >= PAGE_ORDER.indexOf(currentPage) ? 1 : -1;
+  currentPage = name;
+  document.body.dataset.navDir = dir;
+  $$("#tabbar button").forEach(x=>x.classList.toggle("active", x.dataset.page===name));
+  $$(".page").forEach(p=>{
+    const on = p.id === "page-"+name;
+    p.classList.toggle("active", on);
+    if(on && animate){ p.classList.remove("enter"); void p.offsetWidth; p.classList.add("enter"); }
+  });
+  try{ history.replaceState(null,"","#"+name); }catch(_){}
+  syncTopbar();
+}
 $$("#tabbar button").forEach(b => b.onclick = () => {
-  $$("#tabbar button").forEach(x=>x.classList.toggle("active", x===b));
-  $$(".page").forEach(p=>p.classList.toggle("active", p.id==="page-"+b.dataset.page));
+  if(b.dataset.page !== currentPage) buzz();
+  goPage(b.dataset.page);
+});
+
+function syncTopbar(){
+  const scroller = currentPage==="chat" ? $("#msgList") : $("#page-"+currentPage);
+  $("#topbar").classList.toggle("scrolled", !!(scroller && scroller.scrollTop > 6));
+}
+document.addEventListener("scroll", e=>{
+  if(e.target && (e.target.id==="msgList" || (e.target.classList||[]).contains?.("page"))) syncTopbar();
+}, true);
+/* 长按不弹系统菜单（输入框除外），像 app 不像网页 */
+document.addEventListener("contextmenu", e=>{
+  if(!e.target.closest("input,textarea,select")) e.preventDefault();
 });
 
 /* ---------- 聊天 ---------- */
@@ -192,8 +222,8 @@ function recalledHTML(m){
 function mediaHTML(m){
   if(!m.media) return "";
   return m.media.type.startsWith("video")
-    ? `<video src="${m.media.data}" controls playsinline></video>`
-    : `<img src="${m.media.data}" alt="图片">`;
+    ? `<video src="${m.media.data}" controls playsinline preload="metadata"></video>`
+    : `<img src="${m.media.data}" alt="图片" loading="lazy" decoding="async">`;
 }
 /* 回复样子：日常短句拆小气泡 / 整段。只改显示，原文 m.text 不动。 */
 function bodyHTML(m){
@@ -213,10 +243,13 @@ function versionSwitcherHTML(m){
     <button data-act="ver-next" ${i>=n-1?"disabled":""} aria-label="下一版">›</button>
   </span>`;
 }
+let seenMsgIds = null;
 function renderMessages(){
   const box = $("#msgList");
+  const fresh = seenMsgIds ? new Set(messages.filter(m=>!seenMsgIds.has(m.id)).map(m=>m.id)) : new Set();
+  seenMsgIds = new Set(messages.map(m=>m.id));
   box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=>`
-    <div class="msg ${m.role==="me"?"me":"you"}" data-id="${m.id}">
+    <div class="msg ${m.role==="me"?"me":"you"}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
       <div class="avatar serif" aria-hidden="true">${avatarHTML(m.role==="me"?"me":"you")}</div>
       <div class="msg-main">
       <div class="meta"><span class="who-name">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</span><time>${fmtTime(m.ts)}</time></div>
@@ -234,6 +267,7 @@ function renderMessages(){
       </div>
     </div>`).join("");
   box.scrollTop = box.scrollHeight;
+  syncTopbar();
   box.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = () => msgAction(btn));
   bindMsgMenus(box);
 }
@@ -246,7 +280,7 @@ function bindMsgMenus(box){
     el.addEventListener("pointerdown", e => {
       if(e.target.closest("button,details,a,video")) return;
       longPressed = false;
-      timer = setTimeout(() => { longPressed = true; openMsgMenu(m); }, 550);
+      timer = setTimeout(() => { longPressed = true; buzz(14); openMsgMenu(m); }, 500);
     });
     const cancel = () => { if(timer) clearTimeout(timer); timer = null; };
     el.addEventListener("pointerup", cancel);
@@ -361,6 +395,7 @@ $("#sendBtn").onclick = submitInput;
 $("#inputBox").addEventListener("keydown", e=>{
   if(e.key==="Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); submitInput(); }
 });
+$("#inputBox").addEventListener("focus", ()=> setTimeout(()=>scrollChat(true), 260));
 $("#inputBox").addEventListener("input", e=>{
   e.target.style.height="auto"; e.target.style.height=Math.min(e.target.scrollHeight,130)+"px";
 });
@@ -374,7 +409,8 @@ async function submitInput(){
 }
 async function sendUser(text, media){
   const m = {id:uid(), role:"me", text, media, ts:Date.now()};
-  messages.push(m); await dbPut("messages", m); renderMessages();
+  buzz();
+  messages.push(m); await dbPut("messages", m); renderMessages(); scrollChat(true);
   await replyFromYou();
 }
 function historyForApi(recall, beforeIdx){
@@ -513,7 +549,12 @@ async function handleVersionMemory(m){
   await capacityCleanup();
   renderMessages(); renderPalace();
 }
-function scrollChat(){ const b=$("#msgList"); b.scrollTop=b.scrollHeight; }
+function scrollChat(smooth){
+  const b=$("#msgList"); if(!b) return;
+  const nearBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 220;
+  if(smooth) b.scrollTo({top:b.scrollHeight, behavior:"smooth"});
+  else if(nearBottom) b.scrollTop = b.scrollHeight;
+}
 function friendlyError(err){
   const msg = String(err && err.message || err);
   if(/Failed to fetch|NetworkError|Load failed/i.test(msg))
@@ -526,7 +567,7 @@ async function demoReply(onText, beforeIdx){
   const lines = [
     "嗯，我在听。",
     last && last.text ? `你说「${last.text.slice(0,40)}」，我记在心里了。` : "你发的我看到了。",
-    "演示回复。连上网关后，我就能真的跟你说话了。"
+    "连上网关后，我就能真的跟你说话了。"
   ];
   let out = "";
   for(const line of lines){ for(const ch of line){ out+=ch; onText(out); await sleep(24); } out+="\n"; onText(out); await sleep(260); }
@@ -1052,18 +1093,18 @@ const q = ($("#memSearch")? $("#memSearch").value.trim().toLowerCase(): "");
 if(palaceTab === "fragments"){
 const list = chunks.filter(c=>!q || c.text.toLowerCase().includes(q)).slice(0,100);
 box.innerHTML = list.length? list.map(chunkHTML).join("")
-: `<div class="empty">还没有记忆碎片。聊几句会自动织入，或点「补织历史」把已有记录织进来。</div>`;
+: `<div class="empty">还没有碎片，聊几句就有了。</div>`;
 bindChunks(box);
 }else if(palaceTab === "chronicle"){
 const list = memories.filter(m=>memKind(m)==="summary" && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有摘要编年。这是辅助层，设置里可以关。</div>`;
+: `<div class="empty">还没有编年。</div>`;
 bindMemItems(box);
 }else if(palaceTab === "facts"){
 const list = memories.filter(m=>["fact","todo","insight"].includes(memKind(m))
 && (!q || (m.title+m.body).toLowerCase().includes(q)));
 box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">还没有事实与挂念。做梦固化和摘要整理会往这里添。</div>`;
+: `<div class="empty">还没有，做梦后会慢慢添。</div>`;
 bindMemItems(box);
 }else if(palaceTab === "imprint"){
 box.innerHTML = `
@@ -1078,7 +1119,7 @@ persona.updatedAt = Date.now(); await savePersona(); toast("存好了");
 });
 }else if(palaceTab === "growth"){
 const list = memories.filter(m=>memKind(m)==="growth" && (!q || (m.title+m.body).toLowerCase().includes(q)));
-box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有成长轨迹。做梦时，或聊够轮数后，幽会留下细微变化。</div>`)
+box.innerHTML = (list.length? list.map(memItemHTML).join("") : `<div class="empty">还没有，做梦时幽会留下细微变化。</div>`)
 + `<p class="hint">向量碎片是主记忆；摘要是辅助编年层，可在设置里关。成长轨迹主要随做梦更新。</p>`;
 bindMemItems(box);
 }else if(palaceTab === "ombre"){
@@ -1096,7 +1137,7 @@ ${ombreMirror.length?'<button class="btn danger" id="ombreMirrorClear">清空镜
 ${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
 ${m.sourceFile?`<span class="tag-chip">${esc(m.sourceFile)}</span>`:""}</div>
 ${m.ts?`<div class="when">${fmtTime(m.ts)}</div>`:""}</div>`).join("")
-: `<div class="empty">还没有镜像。把 Ombre 的备份文件（md / json / zip）导进来就能在这里看。</div>`);
+: `<div class="empty">还没有镜像，导入 Ombre 备份就能看。</div>`);
 const imp = $("#ombreMirrorImport");
 if(imp) imp.onchange = e=>{ importOmbreMirror([...e.target.files]).catch(()=>toast("导入失败，换个文件试试")); e.target.value=""; };
 const clr = $("#ombreMirrorClear");
@@ -1111,7 +1152,7 @@ box.innerHTML = (dreamLogs.length? dreamLogs.map(d=>`
 <div class="tags"><span class="tag-chip">读 ${d.read} 块</span><span class="tag-chip">卡片 ${d.cards}</span>
 <span class="tag-chip">领悟 ${d.insights}</span><span class="tag-chip">挂念 ${d.todos}</span>
 <span class="tag-chip">取代 ${d.superseded}</span></div></div>`).join("")
-: `<div class="empty">还没做过梦。未固化碎片积到 60 块会自动做梦，也可以现在手动运行。</div>`)
+: `<div class="empty">还没做过梦。</div>`)
 + `<div class="row"><button class="btn primary" id="dreamNowBtn">现在做梦整理</button></div>`;
 const btn = $("#dreamNowBtn"); if(btn) btn.onclick = ()=>dreamConsolidate(true);
 }
@@ -1200,7 +1241,7 @@ function renderDiary(){
     <p>${esc(d.body)}</p>
     <div class="tags"><span class="tag-chip">${d.kind==="letter"?"信":"日记"}</span></div>
     <div class="when">${fmtTime(d.ts)}</div></div>`).join("")
-    : `<div class="empty">还没有日记。写下第一篇，或者等幽以后自己写。</div>`;
+    : `<div class="empty">还没有日记，写下第一篇吧。</div>`;
   $$("#diaryList .item").forEach(el => el.onclick = () => editDiary(diary.find(x=>x.id===el.dataset.id)));
 }
 $("#diaryNew").onclick = () => editDiary(null);
@@ -1578,7 +1619,7 @@ function bindSettings(){
 }
 function updateStatus(){
   $("#statusText").textContent = S.gatewayUrl
-    ? "已连网关 · " + (S.model || "默认模型") : "演示模式 · 还没连上网关";
+    ? (S.model || "已连上") : "还没连上网关";
   $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
 }
 $("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
@@ -1633,7 +1674,9 @@ $("#importBackup").onchange = async e=>{
     if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
     await loadMemState(); await loadChunks(); await loadOmbre();
   await loadMessages(); await loadMemories(); await loadDiary();
-  renderPalace(); updateStorageStatus(); renderOmbreStatus();
+  renderPalace(); updateStorageStatus();
+  goPage((location.hash||"").slice(1) || "chat", false);
+  setTimeout(()=>{ const sp=$("#splash"); if(sp) sp.remove(); }, 1000); renderOmbreStatus();
   ingestNewMessages(false).catch(()=>{});
   if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
   updateStorageStatus();
@@ -1653,8 +1696,35 @@ $("#clearBtn").onclick = async ()=>{
 };
 
 /* ---------- 弹窗 ---------- */
-function showModal(html){ $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
-function closeModal(){ $("#modal").classList.add("hidden"); }
+function showModal(html){
+  $("#modalBody").innerHTML = html;
+  const m = $("#modal"); m.classList.remove("hidden","closing");
+  $("#modalCard").style.transform = "";
+}
+function closeModal(){
+  const m = $("#modal"); if(m.classList.contains("hidden")) return;
+  $("#modalCard").style.transform = "";
+  m.classList.add("closing");
+  setTimeout(()=>{ m.classList.add("hidden"); m.classList.remove("closing");
+    $("#modalCard").style.transform = ""; }, 190);
+}
+/* 抓着弹层顶部往下滑就能关，像原生 sheet */
+(()=>{ const card = $("#modalCard"); let y0 = null, dy = 0;
+  card.addEventListener("pointerdown", e=>{
+    if(e.target.closest("button,input,textarea,select,a")) return;
+    if(e.clientY - card.getBoundingClientRect().top > 64) return;
+    y0 = e.clientY; dy = 0;
+  });
+  card.addEventListener("pointermove", e=>{
+    if(y0 == null) return;
+    dy = Math.max(0, e.clientY - y0);
+    card.style.transform = `translateY(${dy}px)`;
+  });
+  const end = ()=>{ if(y0 == null) return; y0 = null;
+    if(dy > 90){ buzz(); closeModal(); } else card.style.transform = ""; dy = 0; };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", end);
+})();
 $("#modalClose").onclick = closeModal;
 $("#modal").onclick = e=>{ if(e.target.id==="modal") closeModal(); };
 
@@ -1675,8 +1745,8 @@ async function updateStorageStatus(){
     }
   }catch(_){}
   el.textContent = (persisted
-    ? "存储状态：浏览器已答应长期保留这个页面的数据，不会随便清掉。"
-    : "存储状态：浏览器还没承诺长期保留，空间紧张时可能清掉这个页面的数据，所以备份尤其重要。")
+    ? "数据已被长期保留，不会随便被清掉。"
+    : "数据还没被承诺长期保留，备份尤其重要。")
     + usageText;
 }
 
@@ -1684,7 +1754,7 @@ $("#organizeBtn").onclick = ()=>organizeMemory(true);
 $("#dreamBtn").onclick = ()=>dreamConsolidate(true);
 $("#backfillBtn").onclick = ()=>backfillHistory();
 $("#embedMissingBtn").onclick = ()=>embedMissing();
-$$("#palaceTabs button").forEach(b=>b.onclick=()=>{ palaceTab=b.dataset.tab; renderPalace(); });
+$$("#palaceTabs button").forEach(b=>b.onclick=()=>{ buzz(); palaceTab=b.dataset.tab; renderPalace(); });
 $("#memSearch").oninput = ()=>renderPalace();
 
 
@@ -1739,6 +1809,9 @@ async function renderVaultCount(){
   catch(_){ el.textContent="私藏 · 已封存"; }
 }
 
+let deferredInstall = null;
+addEventListener("beforeinstallprompt", e=>{ e.preventDefault(); deferredInstall = e; });
+
 /* ---------- 设置子页 + DIY 外观 ---------- */
 function setupSettingsLayout(){
   const page=$("#page-settings"); if(!page||page.dataset.layoutDone) return; page.dataset.layoutDone="1";
@@ -1750,7 +1823,7 @@ function setupSettingsLayout(){
   const panelEls={};
   for(const [id,label] of defs){
     const b=document.createElement("button"); b.textContent=label; b.dataset.panel=id;
-    b.onclick=()=>{ nav.querySelectorAll("button").forEach(x=>x.classList.toggle("active",x===b));
+    b.onclick=()=>{ buzz(); nav.querySelectorAll("button").forEach(x=>x.classList.toggle("active",x===b));
       Object.values(panelEls).forEach(p=>p.classList.toggle("active",p.dataset.panel===id)); };
     nav.appendChild(b);
     const p=document.createElement("div"); p.className="settings-panel"; p.dataset.panel=id;
@@ -1791,7 +1864,8 @@ function setupSettingsLayout(){
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
-    <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>`;
+    <label class="check-field"><input type="checkbox" id="showTime"><span>显示时间</span></label>
+    <label class="check-field"><input type="checkbox" id="setHaptics"><span>轻触感（切换和发送时轻轻震一下）</span></label>`;
   panelEls.appearance.appendChild(diy);
   // 记忆可调项卡
   const mem=document.createElement("div"); mem.className="card";
@@ -1808,7 +1882,7 @@ function setupSettingsLayout(){
   // Ombre 联动卡
   const ob=document.createElement("div"); ob.className="card";
   ob.innerHTML=`<h3 class="card-title">Ombre 联动</h3>
-    <p class="hint">分工是这样的：Ombre 管精选的长期记忆（钉选、情感桶、慢慢淡忘），这里管原文现场（逐字碎片、近期对话、成长轨迹、私藏）。Ombre 的记忆由网关每轮自动带给幽，这里不会再塞一遍。原文碎片不会整块上传，只有提炼好的卡片、你明确说“记住”的、情绪强烈的时刻和日记，才会自动写回 Ombre，写之前会先查有没有近似的，有就不重复写。</p>
+    <p class="hint">Ombre 管精选长期记忆，这里管原文现场。提炼好的卡片、你说“记住”的、情绪强烈的时刻和日记会自动写回，写之前先查重。</p>
     <label class="field"><span>Ombre 的 MCP 地址</span>
       <input id="ombreUrl" placeholder="如 https://…/mcp"></label>
     <label class="field"><span>令牌</span>
@@ -1829,11 +1903,20 @@ function setupSettingsLayout(){
   const vault=document.createElement("div"); vault.className="card";
   vault.innerHTML=`<h3 class="card-title">幽的私藏</h3>
     <p class="hint" id="vaultCount">私藏 · 已封存</p>
-    <p class="hint">这里放幽不想说出口的内心话。内容加密封存，这个界面永远不显示正文，也不进备份。你可以整箱删掉，但看不了。本地版靠加密和不显示；手机在你手里时没法做到绝对不可见，真正的绝对私密要等以后由服务端保管钥匙。</p>
+    <p class="hint">幽不想说出口的话封存在这里，界面永远不显示正文，也不进备份。你可以整箱删掉，但看不了。手机在你手里时没法做到绝对不可见，以后由服务端保管钥匙才能真私密。</p>
     <div class="row"><button class="btn danger" id="vaultClear">整箱删除私藏</button></div>`;
   panelEls.data.appendChild(vault);
   const about=document.createElement("div"); about.className="card";
-  about.innerHTML=`<h3 class="card-title">关于</h3><p class="hint">幽的新家。向量碎片是主记忆，摘要是辅助编年层；成长轨迹主要随做梦更新。数据存在这台设备上。</p>`;
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  about.innerHTML=`<h3 class="card-title">关于</h3>
+    <p class="hint">幽的新家。数据存在这台设备上。</p>
+    ${standalone ? "" : `<p class="hint">想让它像 app 一样全屏打开：点浏览器菜单里的「添加到主屏幕」，以后从桌面图标进来，就没有地址栏了。</p>
+    <div class="row"><button class="btn soft" id="installBtn">添加到主屏幕</button></div>`}`;
+  const ib = about.querySelector("#installBtn");
+  if(ib) ib.onclick = async ()=>{
+    if(deferredInstall){ deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; }
+    else toast("点浏览器菜单（⋮ 或分享按钮）里的「添加到主屏幕」");
+  };
   panelEls.about.appendChild(about);
   page.appendChild(layout); layout.append(nav,panels);
   bindDiy(); bindMemorySettings(); renderVaultCount();
@@ -1906,6 +1989,9 @@ function bindDiy(){
   sa.checked=S.showAvatar!==false; st.checked=S.showTime!==false;
   sa.onchange=async()=>{S.showAvatar=sa.checked;applyAppearance();await saveSettings();};
   st.onchange=async()=>{S.showTime=st.checked;applyAppearance();await saveSettings();};
+  const hp=$("#setHaptics");
+  if(hp){ hp.checked=S.haptics!==false;
+    hp.onchange=async()=>{S.haptics=hp.checked;await saveSettings();buzz(14);}; }
 }
 function bindMemorySettings(){
   const map={chunkLimit:"chunkLimit",topK2:"topK",cooldownHours:"cooldownHours",

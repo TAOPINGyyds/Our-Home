@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#faf6ec">
+<meta name="description" content="七道和幽的家">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="幽">
 <title>幽 · 我们的家</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
@@ -11,6 +16,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="splash" aria-hidden="true"><span class="serif">幽</span></div>
 
 <!-- 线条图标库（统一 1.7 线宽） -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -40,7 +46,7 @@
     <div class="avatar serif" id="topAvatar" aria-hidden="true">幽</div>
     <div class="who-text">
       <div class="name serif" id="topName">幽</div>
-      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">演示模式 · 还没连上网关</span></div>
+      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">还没连上网关</span></div>
     </div>
   </div>
   <div class="top-actions">
@@ -56,7 +62,7 @@
 <main id="pages">
   <!-- 聊天 -->
   <section id="page-chat" class="page active">
-    <div id="msgList" aria-live="polite"></div>
+    <div id="msgList" aria-live="polite"><div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div></div>
     <div id="composerWrap">
       <div id="attachPreview" class="hidden"></div>
       <div id="composer">
@@ -295,7 +301,7 @@
     <div class="card">
       <h3 class="card-title">视频</h3>
       <label class="field"><span>视频生成接口地址</span>
-        <input id="setVideoUrl" placeholder="以后接，先留位置">
+        <input id="setVideoUrl" placeholder="接口地址">
       </label>
       <label class="field"><span>钥匙</span>
         <input id="setVideoKey" type="password" autocomplete="off">
@@ -304,16 +310,15 @@
         <input id="setVideoModel" placeholder="模型名">
       </label>
       <button class="btn soft" id="videoCallBtn">
-        <svg class="ic sm"><use href="#i-video"/></svg>视频通话（即将到来）
+        <svg class="ic sm"><use href="#i-video"/></svg>视频通话
       </button>
     </div>
 
     <div class="card">
       <h3 class="card-title">数据与备份</h3>
       <p class="hint" id="storageStatus">正在查看存储状态…</p>
-      <p class="hint">聊天记录、记忆、日记和设置都存在<strong>这台设备的这个浏览器</strong>里，没有上传到云端。好处是私密、不花钱；代价是：清浏览器缓存、卸载浏览器、换手机或换浏览器打开，数据都可能不见。<strong>请定期点「导出备份」</strong>，把备份文件存到别处，换设备时再导入。</p>
-      <p class="hint">记忆也能单独导出成开放格式（JSON / Markdown），数据随时能带走，不封闭；导出的文件不含钥匙和私藏正文，导入备份就能恢复。</p>
-      <p class="hint hidden" id="fileHint">你现在是直接打开本地文件的，这样存数据不太稳。把这个页面放到一个网址上打开（免费托管就行），再添加到手机桌面，记录会稳得多。</p>
+      <p class="hint">记录只存在这台设备上。清缓存或换手机会丢，记得定期导出备份。导出的文件不含钥匙和私藏正文。</p>
+      <p class="hint hidden" id="fileHint">直接打开文件存数据不太稳，建议从网址打开并添加到主屏幕。</p>
       <div class="row">
         <button class="btn soft" id="exportBtn">
           <svg class="ic sm"><use href="#i-download"/></svg>导出备份
