@@ -8,6 +8,37 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fmtTime = t => new Date(t).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 function buzz(ms){ if(S.haptics!==false && navigator.vibrate) try{ navigator.vibrate(ms||8); }catch(_){} }
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove("hidden"); setTimeout(()=>t.classList.add("hidden"), 3200); }
+/* APK 原生通知：仅原生应用且切至后台时发送系统通知；前台已有应用内提示，
+   网页版由通知推送负责，均不重复发送。任何失败静默吞掉，不影响主流程。 */
+/* 原生壳判定：Capacitor 桥注入 NativeHome，极简原生壳注入 NativeHomeBridge
+   并在页面加载后补 NativeHome；两者任一存在即原生应用，避免注入时序漏判。 */
+function nativeBridge(){
+  const nh = window.NativeHome;
+  if(nh && nh.isNative && typeof nh.notify === "function") return nh;
+  const b = window.NativeHomeBridge;
+  if(b && typeof b.notify === "function")
+    return {isNative:true, notify:(t,body)=>b.notify(t, body),
+      requestNotificationPermission: typeof b.requestNotificationPermission === "function"
+        ? ()=>b.requestNotificationPermission() : null,
+      notificationEnabled: typeof b.notificationEnabled === "function"
+        ? ()=>b.notificationEnabled() : null};
+  return null;
+}
+function notifyNative(title, body){
+  try{
+    const nh = nativeBridge();
+    const core = window.KeepAliveCore;
+    const enabled = typeof S !== "undefined" && S ? S.cloudPush === true : false;
+    const ok = core && core.shouldNativeNotify
+      ? core.shouldNativeNotify({isNative: !!nh, hidden: document.hidden, enabled})
+      : !!(nh && document.hidden && enabled);
+    if(!ok || !nh || typeof nh.notify !== "function") return false;
+    const text = core && core.notifyBody ? core.notifyBody(body) : String(body || "").slice(0, 120);
+    const p = nh.notify(String(title || S.nameYou || "幽"), text);
+    if(p && p.catch) p.catch(()=>{});
+    return true;
+  }catch(_){ return false; }
+}
 
 /* ---------- IndexedDB ---------- */
 let db;
@@ -3331,7 +3362,7 @@ if(!at || at < Date.now()-60000) throw new Error("时间没看懂或已过去");
 const r = {id:uid(), at, text:String(a[1]||"提醒").slice(0,120), done:false, byYou:true};
 reminders.push(r); reminders.sort((x,y)=>x.at-y.at); await dbPut("reminders", r);
 return {title:you+"设了一个提醒", detail:fmtTime(at)+" · "+r.text,
-line:you+"设了提醒："+fmtTime(at)+"「"+r.text+"」（到点在应用里提醒）。"};
+line:you+"设了提醒："+fmtTime(at)+"「"+r.text+"」（到点提醒，应用在后台时推送至通知栏）。"};
 }
 case "主动消息设置": {
 const [k,v] = a;
@@ -3352,6 +3383,7 @@ if(today >= (Number(S.proactiveMax)||3)) throw new Error("今天主动消息已�
 const m = {id:uid(), role:"you", text, ts:Date.now(), proactive:true};
 messages.push(m); await dbPut("messages", m); ChatCore.ensureVersions(m); await dbPut("messages", m);
 renderMessages(); scrollChat(true);
+notifyNative(you, text);
 return {title:you+"主动找你了", detail:text.slice(0,60), line:you+"主动发来一条消息。"};
 }
 case "改设置": {
@@ -3445,7 +3477,8 @@ resolve();
 };
 });
 }
-/* 提醒到点：应用内提示 + 动向 */
+/* 提醒到点：应用内提示 + 动向；APK 在后台时另发系统通知。
+   先标 done 再通知，同一条提醒不会重复触发。 */
 async function checkReminders(){
 const now = Date.now();
 for(const r of reminders.filter(x=>!x.done && x.at<=now)){
@@ -3454,6 +3487,7 @@ toast("提醒："+r.text); buzz(30);
 await logActivity("system", "提醒到点了", r.text);
 const m = {id:uid(), role:"you", text:"提醒你一下："+r.text, ts:Date.now(), proactive:true};
 messages.push(m); ChatCore.ensureVersions(m); await dbPut("messages", m); renderMessages();
+notifyNative(S.nameYou||"幽", r.text);
 }
 }
 /* 动向页 */
@@ -3560,7 +3594,7 @@ function setupProactiveCard(){
 const page=$("#page-settings"); if(!page || $("#proactiveCard")) return;
 const card=document.createElement("div"); card.className="card"; card.id="proactiveCard";
 card.innerHTML=`<h3 class="card-title">主动消息</h3>
-<p class="hint">${esc(S.nameYou||"幽")}可自行决定主动消息时间，本页设置同样生效，以最新修改为准并记录于动向。当前主动消息仅在应用内显示，不推送至通知栏。</p>
+<p class="hint">${esc(S.nameYou||"幽")}可自行决定主动消息时间，本页设置同样生效，以最新修改为准并记录于动向。应用切至后台时，主动消息与提醒经系统通知送达（原生应用），或经通知推送送达（网页版，需在云同步设置中开启）。</p>
 <label class="check-field"><input type="checkbox" id="proactiveEnabled"><span>允许主动消息</span></label>
 <label class="field"><span>主动时段（开始）</span><input type="time" id="proactiveStart"></label>
 <label class="field"><span>主动时段（结束，可跨夜）</span><input type="time" id="proactiveEnd"></label>
@@ -3871,12 +3905,18 @@ async function pullPushQueue(){
   if(!cloudReady()) return;
   try{
     const r = await (await fetch("/api/push/queue", {credentials:"same-origin"})).json();
-    const ids = [];
+    const ids = [], fresh = [];
     for(const q of r.messages || []){
       if(messages.some(m=>m.id === "push-"+q.id)) { ids.push(q.id); continue; }
       const m = {id:"push-"+q.id, role:"you", text:q.text, ts:q.sentAt || Date.now(), proactive:true};
       messages.push(m); ChatCore.ensureVersions(m); await dbPut("messages", m); ids.push(q.id);
+      fresh.push(q.text);
       logActivity("proactive", "主动消息已送达", q.text).catch(()=>{});
+    }
+    /* 仅新拉到的消息通知（已按 id 去重，不重复发）；同批多条合并一条，防刷屏 */
+    if(fresh.length){
+      const core = window.KeepAliveCore;
+      notifyNative(S.nameYou||"幽", core && core.batchNotifyBody ? core.batchNotifyBody(fresh) : fresh[0]);
     }
     if(ids.length){
       renderMessages();
@@ -3898,7 +3938,25 @@ async function generateVapidKeys(){
     box.innerHTML = "公钥 VAPID_PUBLIC_KEY（已存本机）：<br><code>" + esc(S.vapidPublicKey) + "</code><br>"
       + "私钥 VAPID_PRIVATE_KEY（复制到 Cloudflare 密钥后请勿外传，本机不保存）：<br><code>" + esc(jwk.d) + "</code>"; }
 }
+/* 原生应用开启通知：走系统通知，不走 Web Push。壳提供权限接口时先请求/检查；
+   极简壳（Android 11）无运行时权限接口，通知开关由系统设置控制，
+   此时保存开启状态，后台消息经原生桥送达通知栏。 */
+async function enableNativePush(){
+  const nh = nativeBridge();
+  if(!nh) throw new Error("当前浏览器不支持通知推送");
+  if(typeof nh.requestNotificationPermission === "function"){
+    const r = await nh.requestNotificationPermission();
+    const granted = r === true || r === "granted" || (r && (r.granted || r.display === "granted"));
+    if(!granted) throw new Error("通知权限未授予，请在系统设置中允许「幽的家」通知");
+  } else if(typeof nh.notificationEnabled === "function"){
+    if(!(await nh.notificationEnabled()))
+      throw new Error("通知权限未授予，请在系统设置中允许「幽的家」通知");
+  } else if("Notification" in window && Notification.permission === "denied"){
+    throw new Error("通知权限未授予，请在系统设置中允许「幽的家」通知");
+  }
+}
 async function subscribePush(){
+  if(nativeBridge()) return enableNativePush();
   if(!("serviceWorker" in navigator) || !("PushManager" in window))
     throw new Error("当前浏览器不支持通知推送");
   if(!S.vapidPublicKey) throw new Error("请先生成推送密钥并在 Cloudflare 设置");
@@ -3922,8 +3980,8 @@ function setupCloudCard(){
     <div class="row"><button class="btn soft" id="cloudSyncBtn">立即同步</button></div>
     <p class="hint" id="cloudSyncNote">同步状态：尚未同步</p>
     <label class="check-field"><input type="checkbox" id="cloudPush"><span>通知推送（主动消息与提醒）</span></label>
-    <p class="hint">推送不携带正文，打开应用后消息自动进入聊天。未设置推送密钥时降级为应用内提醒。</p>
-    <div class="row"><button class="btn soft" id="vapidGenBtn">生成推送密钥</button></div>
+    <p class="hint" id="cloudPushHint">网页版通知推送不携带正文，打开应用后消息自动进入聊天；未设置推送密钥时降级为应用内提醒。</p>
+    <div class="row" id="vapidGenRow"><button class="btn soft" id="vapidGenBtn">生成推送密钥</button></div>
     <p class="hint hidden" id="vapidKeyBox"></p>
     <label class="check-field"><input type="checkbox" id="cloudVault"><span>私藏云端保管</span></label>
     <p class="hint">开启后私藏经加密连接送至服务端，以服务端密钥加密存储，本机不留正文、不可查看，仅显示条数，可整体删除。未开启时私藏加密存于本机。</p>
@@ -3946,12 +4004,18 @@ function setupCloudCard(){
   $("#vapidGenBtn").onclick = async ()=>{ try{ await generateVapidKeys(); toast("推送密钥已生成，请按引导填入 Cloudflare"); }
     catch(e){ toast("生成失败：" + (e.message || e)); } };
   const push = $("#cloudPush"); push.checked = !!S.cloudPush;
+  if(nativeBridge()){
+    const hint = $("#cloudPushHint");
+    if(hint) hint.textContent = "原生应用经系统通知送达：开启后，应用在后台时主动消息与提醒将推送至通知栏。若未收到，请确认系统设置中已允许「幽的家」通知。";
+    const row = $("#vapidGenRow"); if(row) row.classList.add("hidden");
+  }
   push.onchange = async e=>{
     if(e.target.checked){
       try{ await subscribePush(); S.cloudPush = true; await saveSettings(); await syncPushPlan();
         toast("通知推送已开启"); logActivity("system","通知推送已开启","主动消息与提醒将推送至通知栏。").catch(()=>{}); }
-      catch(err){ e.target.checked = false; toast(err.message || "开启失败"); }
-    } else { S.cloudPush = false; await saveSettings(); }
+      catch(err){ e.target.checked = false; S.cloudPush = false; await saveSettings();
+        toast(err.message || "开启失败"); }
+    } else { S.cloudPush = false; await saveSettings(); toast("通知推送已关闭"); }
   };
   const cv = $("#cloudVault"); cv.checked = !!S.cloudVault;
   cv.onchange = async e=>{ S.cloudVault = e.target.checked; await saveSettings(); renderCloudVaultCount(); };

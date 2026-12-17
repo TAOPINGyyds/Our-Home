@@ -78,7 +78,30 @@ function statusLines(state) {
   ];
 }
 
-const api = { normalizeKeepAlive, silentWavBytes, markInterrupted, statusLines };
+/* 原生通知判定：仅原生应用（APK）且应用切至后台时发送系统通知。
+   前台已有应用内提示；网页版由通知推送负责，均不重复发送。 */
+function shouldNativeNotify(env) {
+  env = env || {};
+  return env.isNative === true && env.hidden === true && env.enabled !== false;
+}
+
+/* 通知正文：压平空白并截断，避免长消息撑满通知栏。 */
+function notifyBody(text, max) {
+  const limit = Math.max(10, Number(max) || 120);
+  const clean = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return clean.length > limit ? clean.slice(0, limit) + "…" : clean;
+}
+
+/* 同批多条消息合并为一条通知正文，避免刷屏。 */
+function batchNotifyBody(texts) {
+  const list = (texts || []).map(t => String(t == null ? "" : t).trim()).filter(Boolean);
+  if (!list.length) return "";
+  if (list.length === 1) return notifyBody(list[0]);
+  return notifyBody("共 " + list.length + " 条新消息：" + list[0]);
+}
+
+const api = { normalizeKeepAlive, silentWavBytes, markInterrupted, statusLines,
+  shouldNativeNotify, notifyBody, batchNotifyBody };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.KeepAliveCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
