@@ -46,7 +46,7 @@
     <div class="avatar serif" id="topAvatar" aria-hidden="true">幽</div>
     <div class="who-text">
       <div class="name serif" id="topName">幽</div>
-      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">还没连上网关</span></div>
+      <div class="status"><span class="dot" aria-hidden="true"></span><span id="statusText">未连接</span></div>
     </div>
   </div>
   <div class="top-actions">
@@ -98,9 +98,9 @@
         <p class="hint" id="cursorHint"></p>
         <div class="row">
           <button class="btn primary" id="backfillBtn">补织历史</button>
-          <button class="btn soft" id="embedMissingBtn">向量化未处理的碎片</button>
+          <button class="btn soft" id="embedMissingBtn">向量化碎片</button>
           <button class="btn soft" id="dreamBtn">做梦整理</button>
-          <button class="btn soft" id="organizeBtn">整理摘要（辅助）</button>
+          <button class="btn soft" id="organizeBtn">整理摘要</button>
         </div>
         <p class="hint" id="pipelineHint"></p>
       </div>
@@ -128,7 +128,7 @@
         <p class="hint" id="mcpHint">还没配置 MCP 服务器，去「设置」里添加。</p>
         <div class="row">
           <select id="mcpServerSel" aria-label="选择 MCP 服务器"></select>
-          <button class="btn soft" id="mcpListTools">看看有哪些工具</button>
+          <button class="btn soft" id="mcpListTools">查看工具</button>
         </div>
         <div id="mcpTools" class="tool-list"></div>
         <label class="field"><span>工具名</span>
@@ -324,10 +324,10 @@
           <svg class="ic sm"><use href="#i-download"/></svg>导出备份
         </button>
         <button class="btn soft" id="exportMemJsonBtn">
-          <svg class="ic sm"><use href="#i-download"/></svg>导出记忆 JSON
+          <svg class="ic sm"><use href="#i-download"/></svg>导出 JSON
         </button>
         <button class="btn soft" id="exportMemMdBtn">
-          <svg class="ic sm"><use href="#i-download"/></svg>导出记忆 Markdown
+          <svg class="ic sm"><use href="#i-download"/></svg>导出 Markdown
         </button>
         <label class="btn soft">
           <svg class="ic sm"><use href="#i-upload"/></svg>导入备份

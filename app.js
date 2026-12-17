@@ -1619,7 +1619,7 @@ function bindSettings(){
 }
 function updateStatus(){
   $("#statusText").textContent = S.gatewayUrl
-    ? (S.model || "已连上") : "还没连上网关";
+    ? (S.model || "已连上") : "未连接";
   $("#keyHint").textContent = "网关钥匙：" + maskKey(S.gatewayKey);
 }
 $("#videoCallBtn").onclick = () => showModal(`<h3>视频通话</h3>
