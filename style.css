@@ -1119,3 +1119,82 @@ html[data-bubble="plain"] .msg.you .body{ background:transparent; }
   border:1px solid var(--line-soft); border-radius:12px; background:var(--surface-2); }
 .attach-file strong{ font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .attach-file small{ font-size:11px; color:var(--muted); }
+
+/* ---------- 动向：小幽灵时间线（v37） ----------
+   窄气泡 + 素材底纹：暖纸是纸纹点阵，夜灯是灯晕，留白保持干净。 */
+#page-activity{
+  background:
+    radial-gradient(120% 60% at 50% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
+    radial-gradient(color-mix(in srgb, var(--accent) 13%, transparent) 1px, transparent 1.4px);
+  background-size:auto, 22px 22px;
+}
+html[data-theme="b"] #page-activity{ background:none; }
+html[data-theme="c"] #page-activity{
+  background:
+    radial-gradient(90% 46% at 50% -6%, rgba(217,160,91,.20), transparent 62%),
+    radial-gradient(rgba(234,223,205,.07) 1px, transparent 1.4px);
+  background-size:auto, 22px 22px;
+}
+#activityList{ max-width:540px; width:100%; margin:0 auto; }
+.activity-timeline{ position:relative; display:flex; flex-direction:column; gap:14px; padding:2px 0 6px; }
+.activity-timeline::before{ content:""; position:absolute; left:21px; top:10px; bottom:10px;
+  border-left:1.5px dashed color-mix(in srgb, var(--accent) 38%, transparent); }
+.activity-day{ position:relative; display:flex; align-items:center; gap:12px;
+  margin:10px 0 2px; font-size:13.5px; letter-spacing:.14em; color:var(--muted); }
+.activity-day::before,.activity-day::after{ content:""; height:1px; flex:1;
+  background:linear-gradient(90deg,transparent,var(--line)); }
+.activity-day::after{ background:linear-gradient(90deg,var(--line),transparent); }
+.activity-day span{ background:var(--surface); border:1px solid var(--line-soft);
+  border-radius:var(--r-pill); padding:3px 14px 3px 16px; box-shadow:var(--shadow-sm); }
+button.activity-item{ position:relative; display:flex; gap:10px; align-items:flex-start;
+  width:100%; text-align:left; background:none; border:none; padding:0; cursor:pointer;
+  -webkit-tap-highlight-color:transparent; }
+.act-ava{ position:relative; flex:none; width:44px; height:44px; border-radius:50%;
+  background:
+    radial-gradient(circle at 35% 28%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 62%),
+    var(--surface);
+  border:1px solid var(--line); box-shadow:var(--shadow-sm);
+  display:flex; align-items:center; justify-content:center; z-index:1; }
+.act-ava img{ width:38px; height:38px; object-fit:contain; pointer-events:none;
+  filter:drop-shadow(0 3px 4px rgba(80,55,25,.18)); animation:act-float 3.6s ease-in-out infinite; }
+.act-badge{ position:absolute; right:-5px; bottom:-3px; width:19px; height:19px; border-radius:50%;
+  background:var(--surface); border:1px solid var(--line); color:var(--accent-deep);
+  display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow-sm); }
+.act-badge .ic{ width:11px; height:11px; }
+.activity-bubble{ flex:0 1 auto; max-width:min(80%,400px); min-width:0;
+  background:
+    radial-gradient(color-mix(in srgb, var(--accent) 7%, transparent) .8px, transparent 1.2px),
+    linear-gradient(160deg, var(--surface), color-mix(in srgb, var(--surface-2) 55%, var(--surface)));
+  background-size:16px 16px, auto;
+  border:1px solid var(--line-soft); border-radius:6px 18px 18px 18px;
+  padding:9px 13px 10px; box-shadow:var(--shadow-sm);
+  transition:transform 140ms var(--ease); }
+button.activity-item:active .activity-bubble{ transform:scale(.985); }
+.activity-meta{ display:flex; align-items:center; gap:8px; margin-bottom:2px; }
+.act-kind{ font-size:11px; letter-spacing:.12em; color:var(--accent-deep);
+  border:1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius:var(--r-pill); padding:0 7px; line-height:1.7; }
+.activity-meta time{ font-size:11.5px; color:var(--faint); font-variant-numeric:tabular-nums; }
+.activity-bubble h4{ font-size:14.5px; font-weight:600; color:var(--ink-strong); line-height:1.45; }
+.activity-bubble p{ font-size:13px; color:var(--muted); line-height:1.6; margin-top:2px;
+  display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.activity-bubble .tag-chip{ margin-top:6px; }
+.activity-empty img{ width:96px; height:96px; object-fit:contain; opacity:.92;
+  animation:act-float 4s ease-in-out infinite; margin-bottom:10px; }
+.activity-clear{ max-width:540px; width:100%; margin:18px auto 0; }
+/* 姿态差异：同一只幽灵，靠动画/倾斜/滤镜区分，不假装新图 */
+@keyframes act-float{ 0%,100%{ transform:translateY(0) } 50%{ transform:translateY(-3px) } }
+@keyframes act-think{ 0%,100%{ transform:rotate(-5deg) translateY(0) } 50%{ transform:rotate(3deg) translateY(-2px) } }
+@keyframes act-wave{ 0%,100%{ transform:rotate(0) translateY(0) } 25%{ transform:rotate(-9deg) translateY(-3px) } 60%{ transform:rotate(7deg) translateY(-1px) } }
+@keyframes act-dream{ 0%,100%{ transform:scale(1) translateY(1px); filter:brightness(.94) drop-shadow(0 2px 5px rgba(217,160,91,.35)) } 50%{ transform:scale(1.05) translateY(-2px); filter:brightness(1.02) drop-shadow(0 3px 8px rgba(217,160,91,.5)) } }
+@keyframes act-bob{ 0%,100%{ transform:translateY(0) scaleY(1) } 30%{ transform:translateY(-4px) scaleY(1.02) } 55%{ transform:translateY(0) scaleY(.96) } }
+@keyframes act-droop{ 0%,100%{ transform:rotate(6deg) translateY(2px) } 50%{ transform:rotate(9deg) translateY(3px) } }
+.mood-memory .act-ava img{ animation:act-think 4.4s ease-in-out infinite; }
+.mood-proactive .act-ava img{ animation:act-wave 2.6s ease-in-out infinite; transform-origin:50% 88%; }
+.mood-dream .act-ava img{ animation:act-dream 5s ease-in-out infinite; }
+.mood-dream .act-badge{ color:var(--accent); }
+.mood-action .act-ava img{ animation:act-bob 2.8s ease-in-out infinite; }
+.mood-fail .act-ava img{ animation:act-droop 4s ease-in-out infinite; filter:grayscale(.45) opacity(.82); }
+.mood-fail .act-badge{ color:var(--danger); }
+.mood-fail .act-kind{ color:var(--danger); border-color:color-mix(in srgb, var(--danger) 40%, transparent); }
+@media (prefers-reduced-motion:reduce){ .act-ava img,.activity-empty img{ animation:none; } }
