@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v40"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v41"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -897,6 +897,16 @@ function historyForApi(recall, beforeIdx, format){
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(recall && recall.injection) blocks.push(recall.injection);
+  const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
+  if(recentDiary) blocks.push("【你最近的日记】\n"+recentDiary);
+  const recentGrowth = memories.filter(m=>memKind(m)==="growth").slice(0,5).map(m=>"· "+m.body).join("\n");
+  if(recentGrowth) blocks.push("【你的成长轨迹】\n"+recentGrowth);
+  const todos = memories.filter(m=>memKind(m)==="todo" && !m.done).slice(0,5).map(m=>"· "+m.body).join("\n");
+  if(todos) blocks.push("【你的挂念】\n"+todos);
+  const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
+  if(pendingRem) blocks.push("【待触发的提醒】\n"+pendingRem);
+  const recentAct = activity.slice(0,5).map(e=>"· "+e.title).join("\n");
+  if(recentAct) blocks.push("【你最近的动向】\n"+recentAct);
   blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}));
   blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
   if(blocks.length)
@@ -3730,6 +3740,50 @@ await dbPut("diary", v); renderDiary();
 return {title:you+"改了"+day+"的日记", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60),
 line:you+"改了"+day+"的日记"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
 }
+case "写信": {
+const body = String(a[1]||""); if(!body.trim()) throw new Error("信是空的");
+const v = {id:uid(), kind:"letter", date:ChatCore.diaryDayKey(Date.now()), title:String(a[0]||"").slice(0,60), body:body.trim(), note:"", ts:Date.now(), updatedAt:Date.now(), byYou:true};
+diary = [v, ...diary].sort((x,y)=>y.ts-x.ts); await dbPut("diary", v); renderDiary();
+return {title:you+"写了一封信", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60), line:you+"写了一封信"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
+}
+case "日记批注": {
+const day = /\d{4}-\d{2}-\d{2}/.test(String(a[0]||"")) ? String(a[0]).match(/\d{4}-\d{2}-\d{2}/)[0] : ChatCore.diaryDayKey(Date.now());
+const target = diary.find(x=>x.kind!=="letter" && (x.date||ChatCore.diaryDayKey(x.ts))===day);
+if(!target) throw new Error(day+" 还没有日记");
+target.note = String(a[1]||"").trim(); target.updatedAt = Date.now();
+await dbPut("diary", target); renderDiary();
+return {title:you+"给"+day+"的日记加了批注", detail:target.note.slice(0,60), line:you+"给"+day+"的日记加了批注。"};
+}
+case "记事实": {
+const t = String(a[0]||"").trim(); if(!t) throw new Error("内容为空");
+const m = {id:uid(), kind:"fact", origin:"you", timeless:true, title:t.slice(0,40), body:t, evidence:"", confidence:.9, tags:[], ts:Date.now(), importance:4};
+memories.unshift(m); await dbPut("memories", m); renderPalace();
+return {title:you+"记了一条事实", detail:t.slice(0,60), line:you+"记了一条长期事实。"};
+}
+case "记挂念": {
+const t = String(a[0]||"").trim(); if(!t) throw new Error("内容为空");
+const m = {id:uid(), kind:"todo", title:t.slice(0,40), body:t, tags:["挂念"], ts:Date.now(), importance:4};
+memories.unshift(m); await dbPut("memories", m); renderPalace();
+return {title:you+"记了一条挂念", detail:t.slice(0,60), line:you+"记了一条挂念。"};
+}
+case "放下挂念": {
+const kw = String(a[0]||"").trim();
+const m = memories.find(x=>memKind(x)==="todo" && !x.done && x.body.includes(kw));
+if(!m) throw new Error("没找到这条挂念");
+m.done = true; await dbPut("memories", m); renderPalace();
+return {title:you+"放下了一条挂念", detail:m.body.slice(0,60), line:you+"放下了一条挂念。"};
+}
+case "做梦": {
+dreamConsolidate(true).catch(()=>{});
+return {title:you+"开始做梦整理记忆", detail:"", line:you+"开始做梦整理记忆了。"};
+}
+case "取消提醒": {
+const kw = String(a[0]||"").trim();
+const r = reminders.find(x=>!x.done && x.text.includes(kw));
+if(!r) throw new Error("没找到这个提醒");
+r.done = true; await dbPut("reminders", r);
+return {title:you+"取消了一个提醒", detail:r.text, line:you+"取消了提醒「"+r.text+"」。"};
+}
 case "钉记忆": case "取消钉记忆": {
 const c = findChunk(a[0]); if(!c) throw new Error("没找到这块记忆");
 c.pinned = act.name==="钉记忆"; await dbPut("chunks", c); renderPalace();
@@ -3832,6 +3886,11 @@ if(act.name==="删记忆"){
 const c = findChunk(act.args[0]);
 desc = c ? "删掉这块记忆：「"+chunkTitle(c)+"」" : "他想删一块记忆，但没找到对应的。";
 run = async ()=>{ if(c){ chunks = chunks.filter(x=>x.chunkId!==c.chunkId); await dbDel("chunks", c.chunkId); renderPalace(); } };
+}else if(act.name==="删日记"){
+const day = /\d{4}-\d{2}-\d{2}/.test(String(act.args[0]||"")) ? String(act.args[0]).match(/\d{4}-\d{2}-\d{2}/)[0] : ChatCore.diaryDayKey(Date.now());
+const target = diary.find(x=>x.kind!=="letter" && (x.date||ChatCore.diaryDayKey(x.ts))===day);
+desc = target ? "删掉 "+day+" 的日记《"+(target.title||"无题")+"》" : "他想删 "+day+" 的日记，但那天没有日记。";
+run = async ()=>{ if(target){ diary = diary.filter(x=>x.id!==target.id); await dbDel("diary", target.id); renderDiary(); } };
 }else if(act.name==="清空数据"){
 desc = "清空本机聊天、记忆、日记与动向（设置与密钥保留）。清空前建议导出备份。";
 run = async ()=>{
