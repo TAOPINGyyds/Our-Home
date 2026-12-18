@@ -41,6 +41,9 @@ function ensureGatewayProfile(S, uidFn) {
   let changed = false;
   const gw = list.find(p => p.source === "gateway");
   if (gw) {
+    // 网关字段是唯一数据源，方案只是镜像；聊天指向镜像等于用网关设置，
+    // 归一为 ""，避免两份状态互相覆盖（选了新模型却仍按旧副本调用）。
+    if (useOf(S).chat === gw.id) { S.profileUse.chat = ""; changed = true; }
     const sync = { url: S.gatewayUrl || "", key: S.gatewayKey || "", model: S.model || "", format: S.format || "openai" };
     for (const [k, v] of Object.entries(sync)) if (gw[k] !== v) { gw[k] = v; changed = true; }
     return changed;
@@ -62,6 +65,13 @@ function fromProfile(p, via) {
   return { url: p.url || "", key: p.key || "", model: p.model || "",
     format: p.format || "openai", name: p.name, via, profileId: p.id };
 }
+/* 「当前网关」方案是网关字段的镜像，解析时直接读网关字段，
+   镜像副本新旧不影响实际调用、顶部状态与各用途。 */
+function cfgForProfile(S, p, via, aux) {
+  if (p && p.source === "gateway")
+    return { ...mainConfig(S, aux), name: p.name || "当前网关", via, profileId: p.id };
+  return fromProfile(p, via);
+}
 /* 解析某用途实际使用的接口配置。选了方案就用方案，未选按规则回退，绝不静默换模型：
    方案 id 失效（被删等）时回退默认/主模型并在 via 标注 stale，调用方应提示。 */
 function resolveUse(S, place) {
@@ -75,20 +85,20 @@ function resolveUse(S, place) {
   }
   if (place === "vision") {
 // 未选方案 = 主模型直读图片，不回退默认副模型，避免悄悄换模型读图
-if (sel && sel!== "__main__") { const p = byId(sel); if (p) return fromProfile(p, "profile");}
+if (sel && sel!== "__main__") { const p = byId(sel); if (p) return cfgForProfile(S, p, "profile", false);}
 return { url: "", key: "", model: "", format: "openai", name: "主模型直读", via: sel && sel!== "__main__"? "stale": "none"};
 }
 if (place === "chat") {
-    if (sel) { const p = byId(sel); if (p) return fromProfile(p, "profile"); }
+    if (sel) { const p = byId(sel); if (p) return cfgForProfile(S, p, "profile", false); }
     const m = mainConfig(S, false); if (sel) m.via = "stale";
     return m;
   }
   // 辅助用途：做梦 / 摘要 / 成长
   if (sel === "__main__") return mainConfig(S, true);
-  if (sel) { const p = byId(sel); if (p) return fromProfile(p, "profile"); }
+  if (sel) { const p = byId(sel); if (p) return cfgForProfile(S, p, "profile", true); }
   if (S.defaultProfileId) {
     const d = byId(S.defaultProfileId);
-    if (d) return fromProfile(d, "default");
+    if (d) return cfgForProfile(S, d, "default", true);
   }
   const m = mainConfig(S, true); if (sel) m.via = "stale";
   return m;

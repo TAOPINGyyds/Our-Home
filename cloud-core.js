@@ -9,13 +9,36 @@ function sanitizeSettings(S) {
   for (const k of SECRET_KEYS) out[k] = "";
   out.modelProfiles = (out.modelProfiles || []).map(p => ({ ...p, key: "" }));
   out.mcpServers = (out.mcpServers || []).map(s => ({ ...s, token: "", headers: "" }));
-  delete out._savedAt;
+  // _savedAt 保留：合并时按新旧判断，避免旧云端快照盖回本机新设置
   return out;
 }
-/* 合并云端设置到本机：云端非空值覆盖，密钥永远保留本机。 */
+/* 合并云端设置到本机：较新的一份为准（_savedAt），密钥永远保留本机。
+   本机较新时云端只补空缺，旧快照不得盖回刚改的模型等设置；
+   无时间戳的旧快照视为最旧。 */
 function mergeSettings(local, remote) {
   const out = { ...(local || {}) };
   if (!remote || typeof remote !== "object") return out;
+  const localNewer = (Number(out._savedAt) || 0) > (Number(remote._savedAt) || 0);
+  const isEmpty = v => v == null || v === "" || (Array.isArray(v) && !v.length);
+  if (localNewer) {
+    for (const [k, v] of Object.entries(remote)) {
+      if (SECRET_KEYS.includes(k) || k === "_savedAt" || isEmpty(v)) continue;
+      if (k === "modelProfiles") {
+        const ids = new Set((out.modelProfiles || []).map(p => p.id));
+        out.modelProfiles = [...(out.modelProfiles || []),
+          ...(v || []).filter(p => !ids.has(p.id)).map(p => ({ ...p, key: "" }))];
+        continue;
+      }
+      if (k === "mcpServers") {
+        const names = new Set((out.mcpServers || []).map(x => x.name));
+        out.mcpServers = [...(out.mcpServers || []),
+          ...(v || []).filter(x => !names.has(x.name)).map(x => ({ ...x, token: "", headers: "" }))];
+        continue;
+      }
+      if (isEmpty(out[k])) out[k] = v;
+    }
+    return out;
+  }
   for (const [k, v] of Object.entries(remote)) {
     if (SECRET_KEYS.includes(k)) continue;
     if (v === "" || v == null) continue;
@@ -34,6 +57,7 @@ function mergeSettings(local, remote) {
     }
     out[k] = v;
   }
+  out._savedAt = Math.max(Number(local && local._savedAt) || 0, Number(remote._savedAt) || 0) || out._savedAt;
   return out;
 }
 

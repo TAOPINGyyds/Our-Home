@@ -146,6 +146,8 @@ let settingsSaveTimer = null, settingsDirty = false;
 function saveSettingsLocal(){ try{ localStorage.setItem("you-home-settings", JSON.stringify(S)); }catch(_){} }
 async function saveSettings(){
   if(!settingsLoaded) return; // 没加载完绝不写回，防止空默认覆盖真数据
+  // 网关字段为唯一数据源：落盘前同步「当前网关」镜像并归一聊天指向
+  try{ if(window.ProfileCore) ProfileCore.ensureGatewayProfile(S, uid); }catch(_){}
   S._savedAt = Date.now();
   settingsDirty = true; saveSettingsLocal(); updateSavedHint("保存中…");
   clearTimeout(settingsSaveTimer);
@@ -168,15 +170,17 @@ const resolveUse = place => ProfileCore.resolveUse(S, place);
 function profileOptionsHTML(place){
   const use = ProfileCore.useOf(S), sel = use[place] || "";
   const aux = ["dream","summary","growth"].includes(place);
+  const gwModel = S.model ? " · " + esc(S.model) : "";
   const head = place === "vision"
 ? `<option value="" ${sel===""?"selected":""}>主模型直读（未选方案）</option>`
 : aux
-    ? `<option value="" ${sel===""?"selected":""}>默认副模型</option><option value="__main__" ${sel==="__main__"?"selected":""}>主模型（当前网关）</option>`
+    ? `<option value="" ${sel===""?"selected":""}>默认副模型</option><option value="__main__" ${sel==="__main__"?"selected":""}>主模型（当前网关）${gwModel}</option>`
     : place === "embed"
-      ? `<option value="" ${sel===""?"selected":""}>现有向量接口</option>`
-      : `<option value="" ${sel===""?"selected":""}>现有网关设置</option>`;
+      ? `<option value="" ${sel===""?"selected":""}>现有向量接口${S.embedModel ? " · " + esc(S.embedModel) : ""}</option>`
+      : `<option value="" ${sel===""?"selected":""}>现有网关设置${gwModel}</option>`;
   const opts = (S.modelProfiles||[])
-    .filter(p=> place==="embed" ? p.kind==="embed" : p.kind!=="embed")
+    // 聊天不再单列「当前网关」镜像：与「现有网关设置」是同一份，避免双状态
+    .filter(p=> place==="embed" ? p.kind==="embed" : p.kind!=="embed" && !(place==="chat" && p.source==="gateway"))
     .map(p=>`<option value="${esc(p.id)}" ${sel===p.id?"selected":""}>${esc(p.name)}${p.model?" · "+esc(p.model):""}</option>`).join("");
   return head + opts;
 }
@@ -2478,7 +2482,8 @@ function bindSettings(){
   for(const [sel,key] of map){
     if(!$(sel)) continue;
     $(sel).value = S[key] ?? "";
-    $(sel).oninput = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); updateStatus(); };
+    $(sel).oninput = async e=>{ S[key]=e.target.value.trim(); await saveSettings(); applyTheme(); renderAvatars(); updateStatus();
+      if(["gatewayUrl","model","format","embedUrl","embedModel"].includes(key)){ refreshProfileSelects(); renderProfileList(); } };
     $(sel).onchange = async e=>{ S[key]=e.target.value.trim();
       try{ ProfileCore.ensureGatewayProfile(S, uid); }catch(_){}
       await saveSettings(); applyTheme(); renderAvatars(); renderMessages(); updateStatus();
@@ -2511,11 +2516,15 @@ function bindSettings(){
   });
 }
 function updateStatus(){
-  if(!$("#statusText")) return;
   const chatCfg = resolveUse("chat");
-  $("#statusText").textContent = chatCfg.url
+  if($("#statusText")) $("#statusText").textContent = chatCfg.url
     ? (chatCfg.model || "已连上") : "未连接";
   if($("#keyHint")) $("#keyHint").textContent = "网关密钥：" + maskKey(S.gatewayKey);
+  const hint = $("#chatEffectiveHint");
+  if(hint) hint.textContent = chatCfg.url
+    ? "当前聊天使用：" + (chatCfg.via === "profile" ? "方案「" + chatCfg.name + "」" : "现有网关设置")
+      + (chatCfg.model ? " · " + chatCfg.model : "")
+    : "当前聊天未连接网关。";
 }
 const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视频通话</h3>
   <p class="full">视频通话尚未实现，此处为预留入口。</p>
@@ -3424,6 +3433,7 @@ function setupModelFetchers(){
     sel.onchange = ()=>{
       if(!sel.value) return;
       input.value = sel.value;
+      input.dispatchEvent(new Event("input", {bubbles:true}));
       input.dispatchEvent(new Event("change", {bubbles:true}));
       say("选好了：" + sel.value);
       buzz();
@@ -3624,7 +3634,8 @@ if(k==="模型"){ S.model = String(v||"").slice(0,80); }
 else if(k==="回复形式"||k==="回复样子"){ await setReplyStyle(v==="整段"?"whole":"short"); }
 else if(k==="召回数量"||k==="每轮想起几块"){ S.topK = Math.min(12, Math.max(0, Math.round(Number(v)||0))); }
 else throw new Error("这个设置项他不能改（钥匙类永远不能）");
-await saveSettings(); updateStatus();
+await saveSettings(); updateStatus(); refreshProfileSelects(); renderProfileList();
+const mi=$("#setModel"); if(mi && document.activeElement!==mi) mi.value = S.model || "";
 return {title:you+"改了设置", detail:k+" → "+v, line:you+"把"+k+"改成了"+v+"。"};
 }
 case "切换方案": {
@@ -4082,7 +4093,12 @@ async function applySnapshotData(data){
     for(const item of data[name] || []) await dbPut(store, item);
   if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
   if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
-  if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)}; await saveSettings(); }
+  if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)}; await saveSettings();
+    // 同步后界面与状态一并刷新，避免输入框显示新值、实际调用旧值
+    for(const [sel,key] of [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
+        ["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"]]){
+      const el=$(sel); if(el && document.activeElement!==el) el.value = S[key] ?? ""; }
+    try{ refreshProfileSelects(); renderProfileList(); }catch(_){} }
   await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
   await loadOmbre(); await loadActivity(); await loadReminders();
   renderPalace(); renderActivity(); updateStatus();
