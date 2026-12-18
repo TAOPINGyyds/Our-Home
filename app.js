@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v39"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v40"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -3717,6 +3717,18 @@ if(!body.trim()) throw new Error("日记是空的");
 const v = await appendDiaryByYou(String(a[0]||"").slice(0,60), body);
 return {title:you+"写了今天的日记", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60),
 line:you+"写了今天的日记"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
+}
+case "改日记": {
+const body = String(a[2]||"");
+if(!body.trim()) throw new Error("日记是空的");
+const day = /\d{4}-\d{2}-\d{2}/.test(String(a[0]||"")) ? String(a[0]).match(/\d{4}-\d{2}-\d{2}/)[0] : ChatCore.diaryDayKey(Date.now());
+const existing = diary.find(x=>x.kind!=="letter" && (x.date||ChatCore.diaryDayKey(x.ts))===day) || null;
+const v = existing ? {...existing, kind:"diary", date:day, title:String(a[1]||"").slice(0,60)||existing.title||"", body:body.trim(), updatedAt:Date.now(), byYou:true}
+  : {id:"diary-"+day, kind:"diary", date:day, title:String(a[1]||"").slice(0,60), body:body.trim(), note:"", ts:Date.now(), updatedAt:Date.now(), byYou:true};
+diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((x,y)=>y.ts-x.ts);
+await dbPut("diary", v); renderDiary();
+return {title:you+"改了"+day+"的日记", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60),
+line:you+"改了"+day+"的日记"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
 }
 case "钉记忆": case "取消钉记忆": {
 const c = findChunk(a[0]); if(!c) throw new Error("没找到这块记忆");
