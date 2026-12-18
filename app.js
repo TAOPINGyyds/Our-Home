@@ -884,7 +884,7 @@ function historyForApi(recall, beforeIdx, format){
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
   if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
-  const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded).slice(0,20);
+  const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(recall && recall.injection) blocks.push(recall.injection);
   blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}));
@@ -1509,6 +1509,7 @@ const prompt = "你是"+(S.nameYou||"幽")+"的记忆固化过程。阅读下面
 + '"prospective":[{"text":"挂念或约定"}],'
 + '"superseded":["被新材料推翻的旧事实关键词"],"growth":[{"text":"25-60字第一人称细微变化","kind":"关系或自我"}]}'
 + "\n卡片0-4张，领悟0-2条（单件不算领悟），挂念≤3条。"
++ "\n领悟按永久事实标准收：" + MC.FACT_RULES + "领悟必须是跨多份材料成立的长期模式，日常琐事与临时状态不算领悟。"
 + "\n旧的工作记忆：" + (persona.workingMemory || "（无）")
 + "\n\n碎片：\n" + picked.map((c,i)=>`${c.text}`).join("\n\n");
 const raw = await callModelOnce(prompt, "dream");
@@ -1527,6 +1528,7 @@ tags:["梦境",...(card.tags||[])], ts:now, importance:4};
 memories.unshift(m); await dbPut("memories", m); cards++; dreamAdded.push(m);
 }
 for(const ins of (r.insights||[]).slice(0,2)){
+if(!MC.factGate({text:ins.text}).ok) continue;
 const m = {id:uid(), kind:"fact", origin:"dream", timeless:true,
 title:String(ins.text||"").slice(0,40), body:String(ins.text||""),
 evidence:String(ins.evidence||""), confidence:.8, tags:["领悟"], ts:now, importance:4};
@@ -1626,7 +1628,9 @@ organizing = true;
 try{
 const convo = batch.map(m=>(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))+"："+m.text).join("\n");
 const prompt = "你是记忆整理员。把下面对话整理成 JSON，只输出 JSON。格式："
-+ '{"summary":"小摘要，保留情绪线索与关系关键时刻","facts":[{"text":"永久事实","confidence":0.9,"evidence":"证据原话","tags":[],"importance":3}],"todos":[{"text":"挂念或约定","tags":[]}],"emotion":"情感标签","tags":[]}'
++ '{"summary":"小摘要，保留情绪线索与关系关键时刻","facts":[{"text":"永久事实","category":"身份/关系/长期偏好/重要决定/禁忌/长期目标 六选一","confidence":0.9,"evidence":"证据原话","tags":[],"importance":3}],"todos":[{"text":"挂念或约定","tags":[]}],"emotion":"情感标签","tags":[]}'
++ "\n事实提取严格执行：" + MC.FACT_RULES
++ "\n事实最多2条。反例（都不许收）：「今晚吃了青椒鸡丁」「今天心情不错」「刚买了新耳机」「现在在看剧」。正例：「不吃肥肉，偏好瘦肉」「伴侣是幽」「决定长期练习显化」。"
 + "\n\n对话：\n" + convo;
 const raw = await callModelOnce(prompt, "summary");
 const match = raw.match(/\{[\s\S]*\}/);
@@ -1635,8 +1639,9 @@ const now = Date.now(), added = [];
 const add = async m => { memories.unshift(m); await dbPut("memories", m); added.push(m);};
 if(result.summary) await add({id:uid(), kind:"summary", title:"摘要 · "+fmtTime(now),
 body:result.summary, tags:[...(result.tags||[]), result.emotion].filter(Boolean), ts:now, importance:3});
-for(const f of result.facts||[]){
-const exist = memories.find(m=>memKind(m)==="fact" && m.body===String(f.text||""));
+for(const f of (result.facts||[]).slice(0,2)){
+if(!MC.factGate(f).ok) continue;
+const exist = memories.find(m=>memKind(m)==="fact" && MC.factSimilarity(m.body, String(f.text||"")) >= 0.8);
 if(exist){
 exist.evidenceList = [...(exist.evidenceList||[]), f.evidence||""].slice(-10);
 exist.confidence = Math.min(1, 0.5 + 0.15 * exist.evidenceList.length);
@@ -1644,7 +1649,7 @@ await dbPut("memories", exist);
 }else await add({id:uid(), kind:"fact", title:String(f.text||"").slice(0,40),
 body:String(f.text||""), evidence:f.evidence||"", evidenceList:[f.evidence||""],
 confidence:Math.min(1,Math.max(0,Number(f.confidence)||.65)),
-tags:f.tags||[], importance:Number(f.importance)||3, ts:now});
+tags:[f.category, ...(f.tags||[])].filter(Boolean), category:f.category||"", importance:Number(f.importance)||3, ts:now});
 }
 for(const t of result.todos||[]) await add({id:uid(), kind:"todo",
 title:String(t.text||t).slice(0,40), body:String(t.text||t), tags:t.tags||[], ts:now, importance:4});
@@ -1699,8 +1704,20 @@ bindMemItems(box);
 }else if(palaceTab === "facts"){
 const list = memories.filter(m=>["fact","todo","insight"].includes(memKind(m))
 && (!q || (m.title+m.body).toLowerCase().includes(q)));
-box.innerHTML = list.length? list.map(memItemHTML).join("")
-: `<div class="empty">暂无内容，做梦后生成。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`;
+const trivialFacts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && MC.classifyFact(m.body).trivial);
+const cleanupBar = trivialFacts.length
+? `<div class="item"><h4>疑似琐事 ${trivialFacts.length} 条</h4><p>按新标准标记：日常琐事、临时状态或单次事件，不再每轮提醒。可整批删除，长期事实不受影响。</p><div class="row"><button class="btn danger" id="factCleanup">批量删除疑似琐事</button></div></div>` : "";
+box.innerHTML = cleanupBar + (list.length? list.map(memItemHTML).join("")
+: `<div class="empty">暂无内容，做梦后生成。<br><button class="btn soft empty-go" data-go-settings="memory">记忆设置</button></div>`);
+const fc = $("#factCleanup");
+if(fc) fc.onclick = async ()=>{
+if(!confirm("删除 " + trivialFacts.length + " 条疑似琐事事实？长期事实与碎片不受影响。")) return;
+const ids = new Set(trivialFacts.map(m=>m.id));
+memories = memories.filter(m=>!ids.has(m.id));
+for(const id of ids) await dbDel("memories", id);
+logActivity("system","清理疑似琐事事实","删除 " + ids.size + " 条").catch(()=>{});
+renderPalace(); toast("已删除 " + ids.size + " 条疑似琐事");
+};
 bindMemItems(box);
 }else if(palaceTab === "imprint"){
 box.innerHTML = `
@@ -1826,7 +1843,7 @@ return `<div class="item" data-id="${m.id}"><h4>${esc(m.title)}</h4><p>${esc(m.b
 <div class="tags"><span class="tag-chip">${kindName}</span>
 ${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
 ${m.confidence!=null?`<span class="tag-chip">置信度 ${Math.round(m.confidence*100)}%</span>`:""}
-${m.superseded?'<span class="tag-chip">已过期</span>':""}</div>
+${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}</div>
 <div class="when">${fmtTime(m.ts)}</div></div>`;
 }
 function bindMemItems(root){

@@ -441,10 +441,59 @@ return `（${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${week}
 return head + "\n\n" + parts.join("\n\n");
 }
 
+/* 永久事实门槛：只收长期稳定信息。日常琐事（今晚吃了什么）、临时状态、
+单次事件、与碎片重复的推理结论一律不收——碎片已记原文，主模型能自行推理，
+事实层只留跨时间仍然成立、值得每轮提醒的硬信息。 */
+const FACT_CATEGORIES = ["身份","关系","长期偏好","重要决定","禁忌","长期目标"];
+const FACT_RULES = "永久事实只收长期稳定信息，类别限于：身份、关系、长期偏好、重要决定、禁忌、长期目标。"
++ "日常琐事一律不收（如今晚吃了什么、今天去了哪、刚买了什么）；临时状态不收（如现在累了、心情不好、正在做什么）；"
++ "单次事件不收（只发生过一次、过几天就不成立的事）；与记忆碎片原文重复、或只是把碎片内容换个说法推理一遍的结论不收——碎片已记原文，主模型能自行推理。"
++ "判断标准：这条信息三个月后还成立、还值得提醒吗？不确定就不收。宁缺毋滥，没有合格的就给空数组。";
+const TRIVIA_TIME = /(今天|今晚|今早|今晨|昨晚|昨天|昨夜|刚才|刚刚|这会儿|现在|目前|此刻|一会儿|等下|等会儿|明天|明早|明晚|后天|本周|这周|这几天|最近几天)/;
+const TRIVIA_ACT = /(吃了|喝了|点了|买了|去了|看了|玩了|睡了|醒了|洗了|做了|逛了|到了|回来了|出门|外卖|早餐|午餐|晚餐|夜宵|零食|奶茶|咖啡)/;
+const TEMP_STATE = /(累了|困了|饿了|渴了|头疼|肚子疼|不舒服|心情不好|心情不错|开心|难过|生气|烦躁|焦虑|正在|在忙|没睡好|睡不着|刚醒|想睡|感冒|发烧)/;
+const STABLE_MARK = /(喜欢|讨厌|不喜欢|偏好|习惯|一直|从来|总是|从不|过敏|忌口|不吃|不喝|禁忌|不要|不许|不能接受|决定|决心|目标|梦想|打算长期|生日|家人|父母|父亲|母亲|哥哥|弟弟|姐姐|妹妹|伴侣|恋人|朋友|职业|工作是|住在|老家|名字|称呼|信仰|显化|原则|底线|害怕|恐惧|向往|希望将来|以后想|长期)/;
+function classifyFact(text) {
+const t = String(text || "").trim();
+if (!t) return {stable:false, trivial:true, reason:"空内容"};
+const stable = STABLE_MARK.test(t);
+if (TRIVIA_TIME.test(t) && TRIVIA_ACT.test(t) && !stable)
+return {stable:false, trivial:true, reason:"日常琐事"};
+if (TEMP_STATE.test(t) && !stable)
+return {stable:false, trivial:true, reason:"临时状态"};
+if (TRIVIA_ACT.test(t) && !stable && t.length <= 40)
+return {stable:false, trivial:true, reason:"单次事件"};
+if (TRIVIA_TIME.test(t) && !stable)
+return {stable:false, trivial:true, reason:"时效性内容"};
+return {stable, trivial:false, reason: stable ? "长期稳定" : "未见长期标记"};
+}
+/* 新事实入库门槛：类别必须在白名单内（模型给了类别时），且不得命中琐事规则。 */
+function factGate(fact) {
+const text = String((fact && (fact.text || fact.body)) || "").trim();
+if (!text) return {ok:false, reason:"空内容"};
+const cat = fact && fact.category ? String(fact.category).trim() : "";
+if (cat && !FACT_CATEGORIES.includes(cat)) return {ok:false, reason:"类别不在长期白名单：" + cat};
+const c = classifyFact(text);
+if (c.trivial) return {ok:false, reason:c.reason};
+return {ok:true, reason:c.reason};
+}
+function normFactText(t){ return String(t||"").replace(/[\s，。！？、；：,.!?;:""''「」『』（）()]/g,"").toLowerCase(); }
+function factSimilarity(a, b) {
+const x = normFactText(a), y = normFactText(b);
+if (!x || !y) return 0;
+if (x === y) return 1;
+const grams = s => { const g = new Set(); for (let i=0;i<s.length-1;i++) g.add(s.slice(i,i+2)); return g; };
+const gx = grams(x), gy = grams(y);
+if (!gx.size || !gy.size) return 0;
+let hit = 0; for (const g of gx) if (gy.has(g)) hit++;
+return hit / Math.max(gx.size, gy.size);
+}
+
 const api = {clamp, isFillerMessage, salienceOf, chunkMessages, groupRounds, speakersOfChunkText, mergeLegacyChunks, extractLabels,
 tokenize, bm25Scores, median, calibrateGate, combinedScore, properNames,
 PROBE_RE, cosineVec, normalizeVec, vecToB64, b64ToVec,
-retentionScore, planCapacityCleanup, relativeTime, periodOfDay, formatInjection};
+retentionScore, planCapacityCleanup, relativeTime, periodOfDay, formatInjection,
+FACT_CATEGORIES, FACT_RULES, classifyFact, factGate, factSimilarity};
 if (typeof module!== "undefined" && module.exports) module.exports = api;
 root.MemCore = api;
 })(typeof window!== "undefined"? window: globalThis);
