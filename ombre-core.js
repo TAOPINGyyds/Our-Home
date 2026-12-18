@@ -352,9 +352,17 @@ function isOmbreServer(srv, ombreUrl) {
   if (!srv) return false;
   if (/ombre/i.test(srv.name || "")) return true;
   if (/ombre/i.test(srv.url || "")) return true;
+  // 名字和地址都不带 ombre 时，按工具清单认：同时有 hold 与 breath_search 的就是 Ombre。
+  // 否则只在 MCP 列表配过、联动区地址为空时两边认不出是同一份，重试会静默无反应。
+  const names = (srv.tools || []).map(t => t && t.name);
+  if (names.includes("hold") && names.includes("breath_search")) return true;
   const u = String(ombreUrl || "").trim();
   return !!(u && String(srv.url || "").trim() === u);
 }
+/* 写回开关与地址/令牌同属一份配置：联动区字段为准，MCP 条目上镜像一份，
+   任一入口改动都同步，界面开关、状态提示与实际发送读同一份值。 */
+const OMBRE_FLAG_KEYS = ["ombreAuto", "ombreWriteCards", "ombreWriteExplicit",
+  "ombreWriteEmotion", "ombreWriteDiary"];
 function findOmbreEntry(settings) {
   const list = (settings && settings.mcpServers) || [];
   return list.find(s => isOmbreServer(s, settings.ombreUrl)) || null;
@@ -374,6 +382,13 @@ function syncOmbreConfig(settings, source) {
     set(S, "ombreHeaders", entry.headers || "");
     if (entry.tools && entry.tools.length) set(S, "ombreTools", entry.tools);
     else if (S.ombreTools.length && entry.url === S.ombreUrl) set(entry, "tools", S.ombreTools);
+    for (const k of OMBRE_FLAG_KEYS)
+      if (typeof entry[k] === "boolean") set(S, k, entry[k]);
+  };
+  const mirrorFlags = () => {
+    if (!entry) return;
+    for (const k of OMBRE_FLAG_KEYS)
+      set(entry, k, k === "ombreAuto" ? !!S[k] : S[k] !== false);
   };
   const fromOmbre = () => { // 联动区 -> MCP 列表
     const url = String(S.ombreUrl || "").trim();
@@ -382,7 +397,7 @@ function syncOmbreConfig(settings, source) {
       entry = { name: "Ombre", url, token: S.ombreToken || "",
         connType: S.ombreConnType || "httpStream", headers: S.ombreHeaders || "",
         tools: S.ombreTools || [] };
-      S.mcpServers.push(entry); changed = true; return;
+      S.mcpServers.push(entry); changed = true; mirrorFlags(); return;
     }
     set(entry, "url", url);
     if (S.ombreToken) set(entry, "token", S.ombreToken);
@@ -390,10 +405,13 @@ function syncOmbreConfig(settings, source) {
     set(entry, "headers", S.ombreHeaders || "");
     if (S.ombreTools.length) set(entry, "tools", S.ombreTools);
     else if (entry.tools && entry.tools.length) set(S, "ombreTools", entry.tools);
+    mirrorFlags();
   };
   if (source === "mcp") fromEntry();
   else if (source === "ombre") fromOmbre();
-  else { // load 迁移
+  else { // load 迁移：开关以联动区字段为准（界面与发送都读它），条目镜像随后对齐
+    const savedFlags = {};
+    for (const k of OMBRE_FLAG_KEYS) savedFlags[k] = S[k];
     const hasOmbre = !!String(S.ombreUrl || "").trim();
     if (entry && hasOmbre) {
       const urlDiff = String(entry.url || "").trim() !== String(S.ombreUrl).trim();
@@ -404,6 +422,9 @@ function syncOmbreConfig(settings, source) {
     } else if (entry) fromEntry();
     else if (hasOmbre) fromOmbre();
     if (S.writebackMcp && S.ombreUrl) set(S, "ombreAuto", true);
+    else for (const k of OMBRE_FLAG_KEYS)
+      if (typeof savedFlags[k] === "boolean") set(S, k, savedFlags[k]);
+    mirrorFlags();
   }
   return { changed, conflict, entry: entry || null };
 }

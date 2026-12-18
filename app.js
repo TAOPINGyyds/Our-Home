@@ -2194,13 +2194,27 @@ async function loadOmbre(){
   try{ ombreLedger = await dbAll("ombreLedger"); }catch(_){ ombreLedger = []; }
   try{ ombreMirror = (await dbAll("ombreMirror")).sort((a,b)=>(b.ts||0)-(a.ts||0)); }catch(_){ ombreMirror = []; }
 }
-const ombreServer = () => S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), token:S.ombreToken || "",
-  connType:S.ombreConnType || "httpStream", headers:S.ombreHeaders || ""} : null;
+/* 单一数据源：联动区字段为准；为空时回退 MCP 列表里的 Ombre 条目并补齐联动区，
+   避免只在 MCP 那边配过时写回找不到地址、重试静默无反应。 */
+const ombreServer = () => {
+  if(!S.ombreUrl){
+    const entry = OC.findOmbreEntry(S);
+    if(entry && entry.url){ OC.syncOmbreConfig(S, "mcp"); saveSettings(); refreshOmbreFields(); }
+  }
+  return S.ombreUrl ? {name:"Ombre", url:S.ombreUrl.trim(), token:S.ombreToken || "",
+    connType:S.ombreConnType || "httpStream", headers:S.ombreHeaders || ""} : null;
+};
 function ombreFriendlyError(e){
   return mcpFriendlyError(e, "Ombre") + "待写的东西都留在队列里，没丢；弄好后点「重试」就行。";
 }
 let ombreQueueOpen = false;
 function renderOmbreStatus(){
+  // 开关、状态提示、实际发送读同一份 S：每次渲染把开关对齐到 S，
+  // 云同步/启动迁移改了 S 后界面不会再出现「开关开着却显示未开启」。
+  for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
+    const el = $("#"+key);
+    if(el) el.checked = key==="ombreAuto" ? !!S.ombreAuto : S[key]!==false;
+  }
   const q = $("#ombreQueueCount"), st = $("#ombreStatus"), list = $("#ombreQueueList");
   const sentToday = OC.countSentToday(ombreLedger);
   if(q) q.textContent = ombreQueue.length
@@ -2336,10 +2350,18 @@ async function compactOmbreQueue(){
   return removed;
 }
 async function processOmbreQueue(manual){
-  if(ombreProcessing) return [];
+  // 手动重试永不静默：没配地址、队列为空、正在发送都明说原因并记动向
+  const bail = msg => {
+    ombreStatus = msg; renderOmbreStatus();
+    if(manual) logActivity("system", "Ombre 写回重试", msg).catch(()=>{});
+    return [];
+  };
+  if(ombreProcessing) return bail("正在发送中，请稍候。");
   const server = ombreServer();
-  if(!server || !ombreQueue.length) return [];
+  if(!server) return bail("尚未配置 Ombre 地址：在「记忆设置 · Ombre 联动」填写，或在「API 设置 · MCP 服务器」添加 Ombre，两处同一份配置。队列保留，未丢失。");
+  if(!ombreQueue.length) return bail("待写回队列为空，没有需要发送的条目。");
   if(!S.ombreAuto && !manual) return [];
+  if(manual) ombreStatus = "发送中…";
   ombreProcessing = true;
   const events = [];
   try{
@@ -2387,7 +2409,11 @@ async function processOmbreQueue(manual){
     }
     if(events.some(e=>e.reason.startsWith("已写回")))
       ombreStatus = "最近一次写回成功：" + new Date().toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"})
-        + (ombreQueue.length ? "。剩余 " + ombreQueue.length + " 条留待后续发送。" : "");
+        + (ombreQueue.length ? "。剩余 " + ombreQueue.length + " 条留待后续发送。" : "。队列已清空。");
+    else if(events.length && !ombreQueue.length)
+      ombreStatus = "处理完成：" + events.map(e=>e.reason).join("；") + "。队列已清空。";
+    else if(manual && !events.length)
+      ombreStatus = "本次没有发送任何条目，队列保留 " + ombreQueue.length + " 条。";
   }catch(e){
     ombreStatus = ombreFriendlyError(e);
     if(manual) toast(ombreStatus);
@@ -2535,7 +2561,7 @@ const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视�
 $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
     messages, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
-    ombreLedger, ombreMirror,
+    ombreLedger, ombreMirror, ombreQueue,
     settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
   const a = document.createElement("a");
@@ -2573,6 +2599,7 @@ $("#importBackup").onchange = async e=>{
     for(const d of data.dreamLogs||[]) await dbPut("dreamLogs", d);
     for(const r of data.ombreLedger||[]) await dbPut("ombreLedger", r);
     for(const m of data.ombreMirror||[]) await dbPut("ombreMirror", m);
+    for(const q of data.ombreQueue||[]) await dbPut("ombreQueue", q);
     await loadOmbre();
     if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
     if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
@@ -3103,15 +3130,27 @@ function bindOmbreSettings(){
   for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
     const el=$("#"+key); if(!el) continue;
     el.checked = key==="ombreAuto" ? !!S.ombreAuto : S[key]!==false;
-    el.onchange=async()=>{ S[key]=el.checked; await saveSettings(); renderOmbreStatus();
-      if(key==="ombreAuto" && el.checked) processOmbreQueue(false).catch(()=>{}); };
+    el.onchange=async()=>{ S[key]=el.checked; syncOmbreFrom("ombre");
+      await saveSettings(); await flushSettings(); renderOmbreStatus();
+      logActivity("action", "Ombre 写回开关", el.nextElementSibling.textContent + (el.checked ? "：开启" : "：关闭")).catch(()=>{});
+      if(key==="ombreAuto" && el.checked){
+        if(!ombreServer()){ toast("自动写回已开启，但尚未配置 Ombre 地址，填写后将自动发送队列"); renderOmbreStatus(); }
+        else if(ombreQueue.length){
+          const events = await processOmbreQueue(true);
+          toast(events.length ? events.map(e=>e.reason).join("；") : ombreStatus);
+        } else toast("自动写回已开启");
+      } };
   }
   $("#ombreTestBtn").onclick=()=>testOmbreConnection();
-  $("#ombreRetryBtn").onclick=async()=>{
-    if(!ombreQueue.length){ toast("待写回队列为空"); return; }
-    const events=await processOmbreQueue(true);
-    if(events.length) toast(events.map(e=>e.reason).join("；"));
-    else if(ombreStatus) toast(ombreStatus);
+  $("#ombreRetryBtn").onclick=async ev=>{
+    const btn = ev.currentTarget, old = btn.textContent;
+    btn.disabled = true; btn.textContent = "发送中…";
+    try{
+      const events = await processOmbreQueue(true);
+      if(events.length) toast(events.map(e=>e.reason).join("；"));
+      else if(ombreStatus && !ombreStatus.startsWith("发送中")) toast(ombreStatus);
+    }catch(e){ toast(ombreFriendlyError(e)); }
+    finally{ btn.disabled = false; btn.textContent = old; renderOmbreStatus(); }
   };
   renderOmbreStatus(); renderOmbreSyncState();
 }
@@ -4083,12 +4122,12 @@ function renderCloudStatus(){
 }
 function localSnapshotState(){
   return { messages, memories, diary, chunks, dreamLogs, activity, reminders, groupMessages,
-    ombreLedger, ombreMirror, persona, memState, settings:S };
+    ombreLedger, ombreMirror, ombreQueue, persona, memState, settings:S };
 }
 async function applySnapshotData(data){
   const stores = {messages:"messages", memories:"memories", diary:"diary", chunks:"chunks",
     dreamLogs:"dreamLogs", activity:"activity", reminders:"reminders", groupMessages:"groupMessages",
-    ombreLedger:"ombreLedger", ombreMirror:"ombreMirror"};
+    ombreLedger:"ombreLedger", ombreMirror:"ombreMirror", ombreQueue:"ombreQueue"};
   for(const [name, store] of Object.entries(stores))
     for(const item of data[name] || []) await dbPut(store, item);
   if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
@@ -4098,7 +4137,10 @@ async function applySnapshotData(data){
     for(const [sel,key] of [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
         ["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"]]){
       const el=$(sel); if(el && document.activeElement!==el) el.value = S[key] ?? ""; }
-    try{ refreshProfileSelects(); renderProfileList(); }catch(_){} }
+    try{ refreshProfileSelects(); renderProfileList(); }catch(_){}
+    // Ombre 同一份配置：云端合并后对齐 MCP 条目与联动区，开关/地址/队列状态一并刷新
+    try{ OC.syncOmbreConfig(S, "load"); await saveSettings();
+      renderMcpServers(); refreshOmbreFields(); }catch(_){} }
   await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
   await loadOmbre(); await loadActivity(); await loadReminders();
   renderPalace(); renderActivity(); updateStatus();

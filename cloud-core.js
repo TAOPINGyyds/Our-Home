@@ -53,6 +53,9 @@ function mergeSettings(local, remote) {
       const localByName = new Map((out.mcpServers || []).map(s => [s.name, s]));
       out.mcpServers = (v || []).map(s => { const l = localByName.get(s.name) || {};
         return { ...s, token: l.token || "", headers: l.headers || "" }; });
+      // 本机独有的服务器不能被云端旧快照删掉（Ombre 条目被删会让联动与 MCP 打架）
+      for (const s of out.mcpServers) localByName.delete(s.name);
+      out.mcpServers.push(...localByName.values());
       continue;
     }
     out[k] = v;
@@ -81,7 +84,7 @@ function mergeById(local, remote, idKey) {
 const COLLECTIONS = [
   ["messages","id"], ["memories","id"], ["diary","id"], ["chunks","chunkId"],
   ["dreamLogs","id"], ["activity","id"], ["reminders","id"],
-  ["ombreLedger","hash"], ["ombreMirror","hash"], ["groupMessages","id"],
+  ["ombreLedger","hash"], ["ombreMirror","hash"], ["ombreQueue","id"], ["groupMessages","id"],
 ];
 /* 合并整份快照（本机 + 云端），persona/memState 取较新。 */
 function mergeSnapshot(local, remote) {
