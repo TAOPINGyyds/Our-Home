@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v37"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v38"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1072,7 +1072,7 @@ const chunk = {...c, vec:"", dims:0, model:"", pinned:false, validity:"active",
 supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
 createdAt:Date.now(), textHash:c.chunkId};
 chunks.unshift(chunk); await dbPut("chunks", chunk); rewoven++;
-if(embedConfigured()){ try{ await embedChunks([chunk]); }catch(_){} }
+if(embedConfigured()){ try{ await embedChunks([chunk]); }catch(_){ scheduleAutoEmbed(1000); } }
 }
 await capacityCleanup();
 return {voided, rewoven};
@@ -1229,8 +1229,7 @@ $("#memImport").onchange = async e => {
       lastSurfaced:0, surfaceCount:0, consolidated:true, createdAt:Date.now(), textHash:cid};
     chunks.unshift(c); await dbPut("chunks", c);
   }
-  if(embedConfigured()){ try{ await embedChunks(chunks.filter(c=>!c.vec)); }catch(_){} }
-  renderPalace(); toast(`导入了 ${n} 条旧记忆，已织进记忆碎片`);
+  renderPalace(); scheduleAutoEmbed(300); toast(`导入了 ${n} 条旧记忆，已织进记忆碎片`);
 };
 
 /* ---------- 向量记忆：原文分块 → 向量库 → 混合召回 → 做梦固化 ----------
@@ -1268,7 +1267,7 @@ chunks = r.chunks.sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
 if(r.added.length){
 logActivity("system","记忆碎片已按轮合并",
 `旧版单方碎片合并为 ${r.added.length} 块完整来回，钉选与显著度保留较高者。`).catch(()=>{});
-if(embedConfigured()) embedChunks(r.added).then(()=>renderPalace()).catch(()=>{});
+scheduleAutoEmbed(500);
 }
 }catch(e){
 chunks = original;
@@ -1308,17 +1307,59 @@ if(lastErr) throw lastErr;
 }
 return out;
 }
-async function embedChunks(list){
+async function embedChunks(list, onProgress){
 if(!embedConfigured() ||!list.length) return 0;
-const vecs = await embedBatch(list.map(c=>c.embedText || c.text), false);
-for(let i=0;i<list.length;i++){
-list[i].vec = MC.vecToB64(vecs[i]);
-list[i].dims = vecs[i].length;
-list[i].model = resolveUse("embed").model;
-await dbPut("chunks", list[i]);
+let done=0;
+for(let i=0;i<list.length;i+=32){
+const slice=list.slice(i,i+32);
+const vecs = await embedBatch(slice.map(c=>c.embedText || c.text), false);
+for(let j=0;j<slice.length;j++){
+slice[j].vec = MC.vecToB64(vecs[j]);
+slice[j].dims = vecs[j].length;
+slice[j].model = resolveUse("embed").model;
+await dbPut("chunks", slice[j]);
 }
-return list.length;
+done+=slice.length; if(onProgress) onProgress(done, list.length);
 }
+return done;
+}
+/* 自动补向量：启动/新碎片/联网恢复/回到前台时后台补齐未向量化碎片，
+失败退避重试，不再需要手动点。手动按钮保留，走同一通道。 */
+let autoEmbed = {running:false, timer:0, fails:0, done:0, total:0, note:""};
+function missingVecChunks(){ return chunks.filter(c=>!c.vec && c.validity!=="superseded"); }
+function scheduleAutoEmbed(delay){
+if(autoEmbed.running || !embedConfigured() || !missingVecChunks().length) return;
+clearTimeout(autoEmbed.timer);
+autoEmbed.timer=setTimeout(()=>runAutoEmbed().catch(()=>{}), delay==null?800:delay);
+}
+async function runAutoEmbed(manual){
+if(autoEmbed.running) return 0;
+if(!embedConfigured()){ if(manual) toast("请先在设置中填写向量接口地址、密钥与模型"); return 0; }
+let missing=missingVecChunks();
+if(!missing.length){ autoEmbed.note=""; autoEmbed.fails=0; renderPalaceStats();
+  if(manual) toast("全部碎片已向量化"); return 0; }
+autoEmbed.running=true; autoEmbed.done=0; autoEmbed.total=missing.length; autoEmbed.note="正在自动补齐";
+renderPalaceStats();
+let n=0;
+try{
+n=await embedChunks(missing,(done,total)=>{ autoEmbed.done=done; autoEmbed.total=total; renderPalaceStats(); });
+autoEmbed.fails=0; autoEmbed.note="";
+}catch(e){
+autoEmbed.fails++;
+const wait=Math.min(5*60*1000, 15000*Math.pow(2,Math.min(autoEmbed.fails-1,5)));
+autoEmbed.note="自动补齐未完成，将自动重试";
+if(manual) toast("向量化失败，将自动重试：" + friendlyError(e));
+setTimeout(()=>scheduleAutoEmbed(0), wait);
+}finally{
+autoEmbed.running=false; renderPalace();
+if(manual && n) toast(`向量化完成：${n} 块`);
+if(!autoEmbed.note) scheduleAutoEmbed(300);
+}
+return n;
+}
+window.addEventListener("online", ()=>{ autoEmbed.fails=0; scheduleAutoEmbed(300); });
+document.addEventListener("visibilitychange", ()=>{
+if(document.visibilityState==="visible") scheduleAutoEmbed(500); });
 
 /* ----- 摄入：增量游标、新料<240字先攒着、确定性去重 ----- */
 let ingesting = false;
@@ -1346,10 +1387,7 @@ c.salience > (Number(S.salienceThreshold) ?? 0.05))
 supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
 createdAt:Date.now(), textHash:c.chunkId}));
 for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
-if(novel.length && embedConfigured()){
-try{ await embedChunks(novel);}
-catch(e){ toast("碎片已保存，但向量化失败：" + friendlyError(e));}
-}
+if(novel.length) scheduleAutoEmbed(300);
 memState.ingestCursorMsgId = fresh[fresh.length-1].id;
 memState.ingestCursorTs = fresh[fresh.length-1].ts;
 await saveMemState();
@@ -1376,22 +1414,13 @@ supersededBy:"", lastSurfaced:0, surfaceCount:0, consolidated:false,
 createdAt:Date.now(), textHash:c.chunkId}));
 for(const c of novel){ chunks.unshift(c); await dbPut("chunks", c);}
 added = novel.length;
-if(novel.length && embedConfigured()){
-try{ await embedChunks(novel);}catch(e){ toast("向量化中断：" + friendlyError(e));}
-}
+if(novel.length) scheduleAutoEmbed(300);
 const last = messages[messages.length-1];
 if(last){ memState.ingestCursorMsgId = last.id; memState.ingestCursorTs = last.ts; await saveMemState();}
 await capacityCleanup(); renderPalace();
 toast(added? `补织完成，新增 ${added} 块记忆碎片`: "没有新的碎片可补织");
 }
-async function embedMissing(){
-if(!embedConfigured()){ toast("请先在设置中填写向量接口地址、密钥与模型"); return;}
-const missing = chunks.filter(c=>!c.vec);
-if(!missing.length){ toast("全部碎片已向量化"); return;}
-toast(`正在给 ${missing.length} 块碎片向量化…`);
-try{ const n = await embedChunks(missing); renderPalace(); toast(`向量化完成：${n} 块`);}
-catch(e){ toast("向量化失败：" + friendlyError(e));}
-}
+async function embedMissing(){ await runAutoEmbed(true); }
 async function capacityCleanup(){
 const remove = MC.planCapacityCleanup(chunks, Date.now(), Number(S.chunkLimit)||3000, Math.floor((Number(S.chunkLimit)||3000)*0.9));
 for(const id of remove){ await dbDel("chunks", id);}
@@ -1684,9 +1713,12 @@ if($("#statChunks")) $("#statChunks").textContent = chunks.length;
 if($("#statVec")) $("#statVec").textContent = chunks.filter(c=>c.vec).length;
 if($("#statUncons")) $("#statUncons").textContent = unconsolidatedChunks().length;
 if($("#statFacts")) $("#statFacts").textContent = facts.length;
-if($("#vectorHint")) $("#vectorHint").textContent = embedConfigured()
+if($("#vectorHint")){ const miss=missingVecChunks().length;
+$("#vectorHint").textContent = embedConfigured()
 ? `向量模式已启用（${resolveUse("embed").model}）：${chunks.filter(c=>c.vec).length}/${chunks.length} 块已向量化。`
-: "向量模式未启用：填写向量接口（地址/密钥/模型）后启用向量化；当前使用关键词 BM25 召回。";
++ (autoEmbed.running? `正在自动补齐 ${autoEmbed.done}/${autoEmbed.total}…`
+  : miss? `尚有 ${miss} 块待补齐，将自动处理。` : "")
+: "向量模式未启用：填写向量接口（地址/密钥/模型）后启用向量化；当前使用关键词 BM25 召回。"; }
 if($("#cursorHint")) $("#cursorHint").textContent =
 `摄入进度：${memState.ingestCursorTs? "已织入到 "+fmtTime(memState.ingestCursorTs)+" 的对话": "还没开始织入"}`
 + ` · 未固化碎片 ${unconsolidatedChunks().length} 块${unconsolidatedChunks().length>=(Number(S.dreamTriggerChunks)||60)?"（够做梦了）":""}`;
@@ -1837,7 +1869,7 @@ if(!text){ toast("内容为空"); return; }
 closeModal();
 c.text = text; c.embedText = text; c.salience = MC.salienceOf(c.text);
 c.vec = ""; await dbPut("chunks", c);
-if(embedConfigured()){ try{ await embedChunks([c]);}catch(e){ toast("重新向量化失败："+friendlyError(e));}}
+if(embedConfigured()){ try{ await embedChunks([c]);}catch(e){ toast("重新向量化失败，将自动重试："+friendlyError(e)); scheduleAutoEmbed(1000); }}
 renderPalace(); toast("已保存");
 };
 return;
@@ -3021,7 +3053,7 @@ function refreshProfileSelects(){
     const el = $("#"+id); if(!el) continue;
     el.innerHTML = profileOptionsHTML(place);
     el.onchange = async ()=>{ ProfileCore.useOf(S)[place] = el.value; await saveSettings();
-      updateStatus(); renderPalaceStats(); toast(ProfileCore.PLACE_LABEL[place] + "方案已更新"); };
+      updateStatus(); renderPalaceStats(); scheduleAutoEmbed(500); toast(ProfileCore.PLACE_LABEL[place] + "方案已更新"); };
   }
   const dflt = $("#defaultProfileSel");
   if(dflt){
@@ -4216,7 +4248,7 @@ async function applySnapshotData(data){
       renderMcpServers(); refreshOmbreFields(); }catch(_){} }
   await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
   await loadOmbre(); await loadActivity(); await loadReminders();
-  renderPalace(); renderActivity(); updateStatus();
+  renderPalace(); renderActivity(); updateStatus(); scheduleAutoEmbed(500);
 }
 let syncing = false;
 async function syncNow(manual){
@@ -4497,6 +4529,7 @@ async function bootStep(name, fn, errors){
   if(errors.length) toast("部分模块加载失败（"+errors.join("、")+"），记录未受影响，请刷新重试");
   try{ checkReminders(); setInterval(checkReminders, 60000); }catch(_){}
   ingestNewMessages(false).catch(()=>{});
+  scheduleAutoEmbed(1200);
   if(S.ombreAuto && typeof ombreQueue!=="undefined" && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
   try{ refreshMcpToolsInBackground(); }catch(_){}
   try{ setupServiceWorker(); }catch(_){}
