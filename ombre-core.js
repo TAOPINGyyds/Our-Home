@@ -382,8 +382,10 @@ function syncOmbreConfig(settings, source) {
     set(S, "ombreHeaders", entry.headers || "");
     if (entry.tools && entry.tools.length) set(S, "ombreTools", entry.tools);
     else if (S.ombreTools.length && entry.url === S.ombreUrl) set(entry, "tools", S.ombreTools);
-    for (const k of OMBRE_FLAG_KEYS)
-      if (typeof entry[k] === "boolean") set(S, k, entry[k]);
+    // 写回开关只认联动区字段 S，条目上只是镜像，绝不反向覆盖：
+    // 否则打开自动写回触发发送时，ombreServer() 从 MCP 条目同步会把
+    // 条目上旧的 false 盖回来，开关随即自己关闭、文案说未开启。
+    mirrorFlags();
   };
   const mirrorFlags = () => {
     if (!entry) return;
@@ -392,7 +394,7 @@ function syncOmbreConfig(settings, source) {
   };
   const fromOmbre = () => { // 联动区 -> MCP 列表
     const url = String(S.ombreUrl || "").trim();
-    if (!url) return;
+    if (!url) { mirrorFlags(); return; } // 地址只在 MCP 条目上时，开关镜像也要跟上
     if (!entry) {
       entry = { name: "Ombre", url, token: S.ombreToken || "",
         connType: S.ombreConnType || "httpStream", headers: S.ombreHeaders || "",

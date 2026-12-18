@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v35"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v36"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2936,9 +2936,9 @@ function setupSettingsLayout(){
     <p class="hint" id="ombreQueueCount"></p>
     <p class="hint" id="ombreStatus"></p>
     <div class="row">
-      <button class="btn soft" id="ombreQueueToggle">查看待写回队列</button>
-      <button class="btn soft" id="ombreRetryBtn">重试发送</button>
-      <button class="btn danger" id="ombreQueueClear">清空队列</button>
+      <button type="button" class="btn soft" id="ombreQueueToggle">查看待写回队列</button>
+      <button type="button" class="btn soft" id="ombreRetryBtn">重试发送</button>
+      <button type="button" class="btn danger" id="ombreQueueClear">清空队列</button>
     </div>
     <div id="ombreQueueList" class="queue-list hidden"></div>`;
   panelEls.memory.appendChild(ob);
