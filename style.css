@@ -974,7 +974,7 @@ html.no-splash #splash{ display:none !important; }
 
 /* ---------- 本轮：输入区 / 键盘 / 日记 / 信息 / 动向详情 ---------- */
 #composer{ flex-direction:column; align-items:stretch; gap:2px; border-radius:24px; padding:8px 8px 6px; }
-#inputBox{ width:100%; padding:6px 8px 2px; max-height:132px; overflow-y:auto; font-size:16px; }
+#inputBox{ width:100%; box-sizing:border-box; padding:6px 8px 2px; min-height:32px; max-height:160px; overflow-y:hidden; font-size:16px; line-height:1.5; field-sizing:content; }
 .composer-bar{ display:flex; align-items:center; gap:4px; }
 .composer-spacer{ flex:1; }
 #attachPreview{ margin:2px 2px 6px; padding:0; background:transparent; border:none; box-shadow:none;

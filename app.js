@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v38"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v39"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -832,7 +832,8 @@ function syncComposer(){
 function autoGrowInput(){
   const box = $("#inputBox"); if(!box) return;
   box.style.height = "auto";
-  box.style.height = Math.min(box.scrollHeight, 132) + "px";
+  box.style.height = Math.min(box.scrollHeight + 2, 160) + "px";
+  box.style.overflowY = box.scrollHeight > 160 ? "auto" : "hidden";
 }
 let keyboardOpen = false;
 function setKeyboard(open){
@@ -856,7 +857,8 @@ function watchKeyboard(){
 }
 $("#sendBtn").onclick = submitInput;
 $("#inputBox").addEventListener("keydown", e=>{
-  if(e.key==="Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); submitInput(); }
+  // 回车换行，Ctrl/Cmd+回车发送
+  if(e.key==="Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing){ e.preventDefault(); submitInput(); }
 });
 $("#inputBox").addEventListener("focus", ()=> setTimeout(()=>scrollChat(true), 260));
 $("#inputBox").addEventListener("input", e=>{
