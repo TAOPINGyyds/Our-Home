@@ -1,6 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
+const APP_VERSION = "v35"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -71,10 +72,17 @@ function openDB(){ return new Promise((res, rej)=>{
   r.onerror = ()=>done(rej, r.error);
 });}
 function tx(store, mode, fn){ return new Promise((res, rej)=>{
-  const t = db.transaction(store, mode), s = t.objectStore(store);
+  let settled = false;
+  const done = (f,v)=>{ if(!settled){ settled=true; clearTimeout(timer); f(v); } };
+  // 事务挂住（被占/中止）绝不无限等：超时报错，上层界面刷新与提示不被拖死
+  const timer = setTimeout(()=>done(rej, new Error("本地数据库操作超时")), 4000);
+  let t;
+  try{ t = db.transaction(store, mode); }catch(e){ done(rej, e); return; }
+  const s = t.objectStore(store);
   const out = fn(s);
-  t.oncomplete = ()=>res(out && out._v);
-  t.onerror = ()=>rej(t.error);
+  t.oncomplete = ()=>done(res, out && out._v);
+  t.onerror = ()=>done(rej, t.error);
+  t.onabort = ()=>done(rej, t.error || new Error("本地数据库操作中止"));
   if(out && out.addEventListener) out.addEventListener("success", ()=>{ out._v = out.result; });
 });}
 const dbAll = store => tx(store,"readonly", s=>s.getAll());
@@ -2235,7 +2243,7 @@ function renderOmbreStatus(){
   const q = $("#ombreQueueCount"), st = $("#ombreStatus"), list = $("#ombreQueueList");
   const sentToday = OC.countSentToday(ombreLedger);
   if(q) q.textContent = ombreQueue.length
-    ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "" : "（自动写回未开启）")
+    ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "（自动写回已开启）" : "（自动写回未开启）")
       + ` · 今日已写回 ${sentToday} 条`
     : `待写回队列为空 · 今日已写回 ${sentToday} 条`;
   if(st) st.textContent = ombreStatus;
@@ -2351,7 +2359,7 @@ function buildToolArgs(tool, cand){
   if(sourceKey) args[sourceKey] = "you-home";
   return args;
 }
-let ombreProcessing = false;
+let ombreProcessing = false, ombreProcessingSince = 0;
 /* 处理队列：先 breath_search 查近似，已有就不重复写；失败保留队列。 */
 /* 发送前合并存量队列：同日提炼卡片/日记/近似条目并为一条，结果记入动向 */
 async function compactOmbreQueue(){
@@ -2373,13 +2381,14 @@ async function processOmbreQueue(manual){
     if(manual) logActivity("system", "Ombre 写回重试", msg).catch(()=>{});
     return [];
   };
-  if(ombreProcessing) return bail("正在发送中，请稍候。");
+  if(ombreProcessing && Date.now() - ombreProcessingSince < 60000) return bail("正在发送中，请稍候。");
+  ombreProcessing = false; // 上次发送挂住超过一分钟视为已死，不再挡住重试
   const server = ombreServer();
   if(!server) return bail("尚未配置 Ombre 地址：在「记忆设置 · Ombre 联动」填写，或在「API 设置 · MCP 服务器」添加 Ombre，两处同一份配置。队列保留，未丢失。");
   if(!ombreQueue.length) return bail("待写回队列为空，没有需要发送的条目。");
   if(!S.ombreAuto && !manual) return [];
   if(manual) ombreStatus = "发送中…";
-  ombreProcessing = true;
+  ombreProcessing = true; ombreProcessingSince = Date.now();
   const events = [];
   try{
     await compactOmbreQueue();
@@ -2968,6 +2977,7 @@ function setupSettingsLayout(){
   const about=document.createElement("div"); about.className="card";
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   about.innerHTML=`<h3 class="card-title">关于</h3>
+    <p class="hint">当前版本：${APP_VERSION}</p>
     <p class="hint">数据仅存于本机。</p>
     <div class="row"><button class="btn soft" id="checkUpdateBtn">检查更新</button></div>
     <p class="hint">新版界面自动更新；未更新时可手动检查。仅清除界面缓存，不影响记录。</p>
@@ -3147,29 +3157,60 @@ function bindOmbreSettings(){
   for(const key of ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"]){
     const el=$("#"+key); if(!el) continue;
     el.checked = key==="ombreAuto" ? !!S.ombreAuto : S[key]!==false;
-    el.onchange=async()=>{ S[key]=el.checked; syncOmbreFrom("ombre");
-      await saveSettings(); await flushSettings(); renderOmbreStatus();
-      logActivity("action", "Ombre 写回开关", el.nextElementSibling.textContent + (el.checked ? "：开启" : "：关闭")).catch(()=>{});
-      if(key==="ombreAuto" && el.checked){
-        if(!ombreServer()){ toast("自动写回已开启，但尚未配置 Ombre 地址，填写后将自动发送队列"); renderOmbreStatus(); }
-        else if(ombreQueue.length){
-          const events = await processOmbreQueue(true);
-          toast(events.length ? events.map(e=>e.reason).join("；") : ombreStatus);
-        } else toast("自动写回已开启");
-      } };
+    el.onchange=ev=>{ ev.__ombreHandled = true; onOmbreToggle(key, el); };
   }
   $("#ombreTestBtn").onclick=()=>testOmbreConnection();
-  $("#ombreRetryBtn").onclick=async ev=>{
-    const btn = ev.currentTarget, old = btn.textContent;
-    btn.disabled = true; btn.textContent = "发送中…";
-    try{
-      const events = await processOmbreQueue(true);
-      if(events.length) toast(events.map(e=>e.reason).join("；"));
-      else if(ombreStatus && !ombreStatus.startsWith("发送中")) toast(ombreStatus);
-    }catch(e){ toast(ombreFriendlyError(e)); }
-    finally{ btn.disabled = false; btn.textContent = old; renderOmbreStatus(); }
-  };
+  $("#ombreRetryBtn").onclick=ev=>{ ev.__ombreHandled = true; onOmbreRetry(ev.currentTarget); };
+  setupOmbreDelegation();
   renderOmbreStatus(); renderOmbreSyncState();
+}
+/* 开关处理：先改状态、先刷新文案，再落盘。落盘或发送挂住时，
+   界面也已与开关一致，不再出现「开关开着、文案说未开启」。 */
+async function onOmbreToggle(key, el){
+  S[key] = el.checked; syncOmbreFrom("ombre"); renderOmbreStatus();
+  const label = el.nextElementSibling ? el.nextElementSibling.textContent : key;
+  if(key==="ombreAuto") toast(el.checked ? "自动写回已开启" : "自动写回已关闭");
+  try{ await saveSettings(); await flushSettings(); }catch(_){}
+  renderOmbreStatus();
+  logActivity("action", "Ombre 写回开关", label + (el.checked ? "：开启" : "：关闭")).catch(()=>{});
+  if(key==="ombreAuto" && el.checked){
+    if(!ombreServer()) toast("自动写回已开启，但尚未配置 Ombre 地址，填写后将自动发送队列");
+    else if(ombreQueue.length){
+      const events = await processOmbreQueue(true).catch(e=>{ ombreStatus = ombreFriendlyError(e); return []; });
+      toast(events.length ? events.map(e=>e.reason).join("；") : (ombreStatus || "发送完成"));
+      renderOmbreStatus();
+    }
+  }
+}
+/* 重试必有反馈：点下立刻提示，结束必提示结果，任何路径不静默。 */
+async function onOmbreRetry(btn){
+  if(btn && btn.disabled) return;
+  const old = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "发送中…"; }
+  toast("正在发送待写回队列…");
+  try{
+    const events = await processOmbreQueue(true);
+    toast(events.length ? events.map(e=>e.reason).join("；")
+      : (ombreStatus && !ombreStatus.startsWith("发送中") ? ombreStatus : "发送完成，队列状态见上方提示"));
+  }catch(e){ ombreStatus = ombreFriendlyError(e); toast(ombreStatus); }
+  finally{ if(btn){ btn.disabled = false; btn.textContent = old; } renderOmbreStatus(); }
+}
+/* 事件委托兜底：设置页若被重复构建、点到未绑定事件的副本，
+   开关与重试照样生效；已由直接绑定处理的事件不重复执行。 */
+let ombreDelegationDone = false;
+function setupOmbreDelegation(){
+  if(ombreDelegationDone) return; ombreDelegationDone = true;
+  document.addEventListener("change", ev=>{
+    if(ev.__ombreHandled) return;
+    const el = ev.target;
+    if(el && ["ombreAuto","ombreWriteCards","ombreWriteExplicit","ombreWriteEmotion","ombreWriteDiary"].includes(el.id))
+      onOmbreToggle(el.id, el);
+  });
+  document.addEventListener("click", ev=>{
+    if(ev.__ombreHandled) return;
+    const btn = ev.target && ev.target.closest ? ev.target.closest("#ombreRetryBtn") : null;
+    if(btn) onOmbreRetry(btn);
+  });
 }
 function bindDiy(){
   const diyKeys=["diyFontSize","diyLineHeight","diyBubbleRadius","diyMsgGap","diyAvatarSize","diyMsgPadding","diyAvatarGap","diyBubbleMax",
