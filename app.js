@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v44"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v45"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -104,7 +104,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   showMyName:false, showYouName:true, foldDefaultOpen:false, showThinking:true, diyDrawerAccent:"",
   replyStyle:"short", haptics:true, linkRead:true, contextDepth:40, contextMustRead:true,
   feedDiary:true, feedGrowth:true, feedConcerns:true, feedActivity:true, feedRecall:true,
-  feedMaxCount:5, feedCharLimit:6000,
+  feedMaxCount:5, feedCharLimit:3000, feedCharLimitSet:false,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
@@ -139,6 +139,7 @@ async function loadSettings(){
   }
   // 两份合并：空值绝不覆盖非空，较新的一份优先（见 chat-core.mergeSettings）
   S = ChatCore.mergeSettings(DEFAULTS, fromLocal, fromDb);
+  ChatCore.normalizeFeedCharLimit(S); // v45：供稿上限默认 6000→3000，未手动选过才迁移
   if(!Array.isArray(S.mcpServers)) S.mcpServers = [];
   if(!Array.isArray(S.ombreTools)) S.ombreTools = [];
   // 副模型方案：旧网关配置自动生成「当前网关」方案并设为默认副模型，不丢数据
@@ -3032,8 +3033,8 @@ function setupSettingsLayout(){
       <option value="5">5 份</option></select>
       <p class="hint">超出上限的版块本轮不带入。带入顺序：记忆召回、挂念与提醒、日记、成长轨迹、动向。</p></label>
     <label class="field"><span>供稿总字数上限</span><select id="setFeedCharLimit">
-      <option value="2000">2000 字</option>
-      <option value="4000">4000 字</option>
+      <option value="1500">1500 字</option>
+      <option value="3000">3000 字（默认）</option>
       <option value="6000">6000 字</option>
       <option value="10000">10000 字</option>
       <option value="0">不限制</option></select>
@@ -3475,8 +3476,8 @@ function bindMemorySettings(){
   if(fmc){ fmc.value=String([1,2,3,4,5].includes(Number(S.feedMaxCount)) ? Number(S.feedMaxCount) : 5);
     fmc.onchange=async()=>{S.feedMaxCount=Number(fmc.value);await saveSettings();}; }
   const fcl=$("#setFeedCharLimit");
-  if(fcl){ fcl.value=String([2000,4000,6000,10000,0].includes(Number(S.feedCharLimit)) ? Number(S.feedCharLimit) : 6000);
-    fcl.onchange=async()=>{S.feedCharLimit=Number(fcl.value);await saveSettings();}; }
+  if(fcl){ fcl.value=String([1500,3000,6000,10000,0].includes(Number(S.feedCharLimit)) ? Number(S.feedCharLimit) : 3000);
+    fcl.onchange=async()=>{S.feedCharLimit=Number(fcl.value);S.feedCharLimitSet=true;await saveSettings();}; }
 }
 
 /* ---------- 界面更新（service worker） ---------- */

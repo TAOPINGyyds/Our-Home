@@ -510,7 +510,7 @@ function applyFeed(blocks, opts){
   let maxCount = Number(opts.maxCount);
   if(!Number.isFinite(maxCount) || maxCount < 1) maxCount = 5;
   let charLimit = Number(opts.charLimit);
-  if(!Number.isFinite(charLimit) || charLimit < 0) charLimit = 6000;
+  if(!Number.isFinite(charLimit) || charLimit < 0) charLimit = 3000;
   const picked = (blocks || [])
     .filter(b => b && String(b.text || "").trim() && enabled[b.key] !== false)
     .slice(0, Math.round(maxCount));
@@ -528,10 +528,19 @@ function applyFeed(blocks, opts){
   }
   return out;
 }
+/* v45：供稿总字数上限默认由 6000 降到 3000。存档里带着旧默认 6000 且从未手动
+   选过（feedCharLimitSet 不为 true）时迁移到 3000；手动选过的值一律不动。
+   注意：v44 期间手动选了 6000 的存档没有标记，与旧默认无法区分，会被迁移，
+   重新选一次 6000 即可（之后带标记，不再迁移）。 */
+function normalizeFeedCharLimit(s){
+  if(s && s.feedCharLimitSet !== true && Number(s.feedCharLimit) === 6000)
+    s.feedCharLimit = 3000;
+  return s;
+}
 const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, extractUrls, linkReadForApi, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
-  CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed};
+  CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
