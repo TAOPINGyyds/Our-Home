@@ -58,6 +58,12 @@ function findNearDuplicate(candidateText, existingTexts, threshold) {
 /* ---------- 写回候选 ---------- */
 const KIND_LABEL = { card: "提炼卡片", explicit: "显式记忆", diary: "日记", emotion: "高情绪时刻" };
 const KIND_REASON = { card: "提炼卡片", explicit: "显式指令", diary: "日记保存", emotion: "高情绪时刻" };
+/* 触发原因去重：合并多次后 reason 会变成「做梦提炼；摘要提炼；做梦提炼」，
+   按 ；拆开逐项去重。旧队列条目显示时也走这里，不必改存量数据。 */
+function dedupeReason(reason) {
+  const parts = String(reason || "").split(/[；;]/).map(s => s.trim()).filter(Boolean);
+  return [...new Set(parts)].join("；");
+}
 function makeCandidate(input) {
   const kind = input.kind || "card";
   const title = String(input.title || "").trim().slice(0, 60) || (KIND_LABEL[kind] || "记忆");
@@ -71,7 +77,7 @@ function makeCandidate(input) {
     tool: kind === "diary" ? "grow" : "hold",
     content: title + "\n" + body + "\n" + sourceMark,
     sourceMark, source: input.source || "", ts: input.ts || Date.now(),
-    reason: input.reason || KIND_REASON[kind] || "自动写回",
+    reason: dedupeReason(input.reason || KIND_REASON[kind] || "自动写回"),
     mergedCount: input.mergedCount || 1,
     attempts: input.attempts || 0, lastError: input.lastError || "",
   };
@@ -195,7 +201,7 @@ function mergeCandidates(a, b) {
   } else {
     body = keep.body + "\n" + other.body;
   }
-  const reasons = [...new Set([a.reason || KIND_REASON[a.kind], b.reason || KIND_REASON[b.kind]].filter(Boolean))];
+  const reason = dedupeReason([a.reason || KIND_REASON[a.kind], b.reason || KIND_REASON[b.kind]].filter(Boolean).join("；"));
   return makeCandidate({
     kind: keep.kind,
     title: keep.kind === "card" && (a.kind === "card" && b.kind === "card")
@@ -203,7 +209,7 @@ function mergeCandidates(a, b) {
     body: body.slice(0, 4000),
     tags: [...(a.tags || []), ...(b.tags || [])],
     source: keep.source, ts: Math.max(a.ts || 0, b.ts || 0),
-    reason: reasons.join("；"),
+    reason,
     mergedCount: (a.mergedCount || 1) + (b.mergedCount || 1),
     attempts: Math.max(a.attempts || 0, b.attempts || 0),
   });
@@ -434,7 +440,7 @@ function syncOmbreConfig(settings, source) {
 const api = {
   isOmbreServer, findOmbreEntry, syncOmbreConfig,
   hashText, normalizeText, tokenSet, textOverlap, findNearDuplicate,
-  KIND_LABEL, KIND_REASON, makeCandidate, explicitCandidate, emotionScore, emotionHits,
+  KIND_LABEL, KIND_REASON, dedupeReason, makeCandidate, explicitCandidate, emotionScore, emotionHits,
   emotionCandidate, cardCandidate, diaryCandidate, ledgerStatus,
   localDayKey, mergeCandidates, shouldMerge, mergeQueueCandidates,
   countSentToday,

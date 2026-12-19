@@ -302,6 +302,7 @@ html[data-theme="b"] .msg.me .body{ border-radius:22px; padding:10px 18px; }
 .queue-time{ font-variant-numeric:tabular-nums; white-space:nowrap; }
 .queue-title{ margin-top:var(--s2); font-size:15px; font-weight:500; color:var(--ink); overflow-wrap:anywhere; }
 .queue-body{ margin-top:var(--s1, 4px); font-size:var(--fs-small); line-height:1.7; color:var(--muted); overflow-wrap:anywhere; }
+.queue-body.expanded{ white-space:pre-wrap; color:var(--ink); }
 .queue-item .row{ margin-top:var(--s3); }
 .queue-item .row>*{ flex:0 1 auto; min-width:0; }
 .btn{

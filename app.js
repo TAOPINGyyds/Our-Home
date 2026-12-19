@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v47"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v48"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2412,17 +2412,31 @@ function renderOmbreStatus(){
     if(!ombreQueueOpen || !ombreQueue.length){ list.innerHTML = ""; list.classList.add("hidden"); }
     else{
       list.classList.remove("hidden");
-      list.innerHTML = ombreQueue.map(item=>`
+      // 正文只在显示层截预览，条目数据与实际写回内容始终是全文；点展开看完整正文。
+      list.innerHTML = ombreQueue.map(item=>{
+        const body = String(item.body || "");
+        const preview = body.replace(/\s+/g, " ").slice(0, 160);
+        const long = body.replace(/\s+/g, " ").length > 160;
+        return `
         <div class="queue-item">
           <div class="queue-item-head">
             <span class="queue-kind">${esc(OC.KIND_LABEL[item.kind] || item.kind || "记忆")}</span>
             <span class="queue-time">${esc(fmtTime(item.ts))}</span>
           </div>
           <p class="queue-title">${esc(item.title || "无题")}</p>
-          <p class="queue-body">${esc(String(item.body || "").replace(/\s+/g, " ").slice(0, 160))}</p>
-          <p class="hint">触发原因：${esc(item.reason || OC.KIND_REASON[item.kind] || "自动写回")}${item.mergedCount > 1 ? " · 已合并 " + item.mergedCount + " 条" : ""}</p>
-          <div class="row"><button class="btn soft queue-del" data-id="${esc(item.id)}">删除此条</button></div>
-        </div>`).join("");
+          <p class="queue-body">${esc(preview)}${long ? "…" : ""}</p>
+          <p class="hint">触发原因：${esc(OC.dedupeReason(item.reason || OC.KIND_REASON[item.kind] || "自动写回"))}${item.mergedCount > 1 ? " · 已合并 " + item.mergedCount + " 条" : ""}</p>
+          <div class="row">${long ? `<button class="btn soft queue-expand" data-id="${esc(item.id)}">展开全文</button>` : ""}<button class="btn soft queue-del" data-id="${esc(item.id)}">删除此条</button></div>
+        </div>`;}).join("");
+      list.querySelectorAll(".queue-expand").forEach(btn=>btn.onclick = ()=>{
+        const item = ombreQueue.find(x=>x.id === btn.dataset.id);
+        const bodyEl = btn.closest(".queue-item").querySelector(".queue-body");
+        if(!item || !bodyEl) return;
+        const open = bodyEl.classList.toggle("expanded");
+        bodyEl.textContent = open ? String(item.body || "")
+          : String(item.body || "").replace(/\s+/g, " ").slice(0, 160) + "…";
+        btn.textContent = open ? "收起全文" : "展开全文";
+      });
       list.querySelectorAll(".queue-del").forEach(btn=>btn.onclick = async ()=>{
         const item = ombreQueue.find(x=>x.id === btn.dataset.id);
         ombreQueue = ombreQueue.filter(x=>x.id !== btn.dataset.id);
