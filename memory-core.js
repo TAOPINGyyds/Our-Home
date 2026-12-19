@@ -430,14 +430,19 @@ tm:"线下相处", call:"通话", group:"群聊", diary:"日记", consolidation:
 function formatInjection(selected, now) {
 if (!selected.length) return "";
 const sorted = [...selected].sort((a,b) => (a.tsStart||0) - (b.tsStart||0));
-const head = "【依稀记起的片段】下面是你隐约想起的过去片段，是真实发生过的对话。把它们当作自己的记忆，用自己的话自然重述，细节可以模糊，核心别记错；注意每段的日期，不要把不同日子的事混成一天，也不要逐条复述或说“根据记忆”。";
-const parts = sorted.map(c => {
+const head = "【旧记忆召回】下面是你隐约想起的过去片段，是真实发生过的旧对话，不是对方刚说的话，也不是当前话题。把它们当作自己的记忆，用自己的话自然重述，细节可以模糊，核心别记错；注意每段的日期，不要把不同日子的事混成一天，不要逐条复述或说“根据记忆”；与最近对话冲突时以最近对话为准。";
+const parts = [];
+let total = 0;
+for (const c of sorted) {
 const d = new Date(c.tsStart || c.tsEnd || now);
 const week = "日一二三四五六"[d.getDay()];
 const label = SOURCE_LABEL[c.sourceType] || c.sourceType || "聊天";
 const whole = c.speakers && c.speakers.length >= 2 ? " · 完整来回" : "";
-return `（${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${week} ${periodOfDay(d.getTime())} · ${relativeTime(d.getTime(), now)} · ${label}${whole}）\n${String(c.text||"").slice(0,600)}`;
-});
+const part = `（${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${week} ${periodOfDay(d.getTime())} · ${relativeTime(d.getTime(), now)} · ${label}${whole}）\n${String(c.text||"").slice(0,400)}`;
+// 召回总量上限：别淹没最近对话原文
+if (parts.length && total + part.length > 2400) break;
+parts.push(part); total += part.length;
+}
 return head + "\n\n" + parts.join("\n\n");
 }
 
