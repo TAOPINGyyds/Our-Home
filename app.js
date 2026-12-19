@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v41"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v42"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -102,7 +102,7 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
   diyMsgPadding:16, diyAvatarGap:10, diyBubbleMax:84, myAlign:"right", timePos:"meta",
   showMyName:false, showYouName:true, foldDefaultOpen:false, showThinking:true, diyDrawerAccent:"",
-  replyStyle:"short", haptics:true,
+  replyStyle:"short", haptics:true, linkRead:true,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
@@ -473,6 +473,18 @@ function bodyHTML(m){
   }
   return `<div class="body">${esc(m.text)}${mediaHTML(m)}</div>`;
 }
+/* 链接读取状态行：已读取可展开看节选，失败如实标注 */
+function linkReadsHTML(m){
+  if(!m.linkReads || !m.linkReads.length) return "";
+  return m.linkReads.map(r=>{
+    let host = ""; try{ host = new URL(r.url).hostname; }catch(_){}
+    if(r.status === "pending") return foldHTML("链接读取中 · " + host, "", "fold-link");
+    if(r.status === "ok")
+      return foldHTML("链接已读取 · " + (r.title || host),
+        `<p class="fold-text">${esc(String(r.text||"").slice(0,600))}${String(r.text||"").length>600?"…":""}</p>`, "fold-link");
+    return foldHTML("链接读取失败 · " + host + (r.error ? "（" + r.error + "）" : ""), "", "fold-link");
+  }).join("");
+}
 function tokenLineHTML(m){
   if(!S.showTokens || m.role!=="you") return "";
   const u = m.usage;
@@ -504,7 +516,7 @@ function renderMessages(){
       <div class="msg-main">
       <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time></div>
       ${thinkingHTML(m)}
-      ${bodyHTML(m)}${outputFilesHTML(m)}
+      ${bodyHTML(m)}${linkReadsHTML(m)}${outputFilesHTML(m)}
       ${m.interrupted ? foldHTML("回复中断 · 已生成部分保留，可点重说", "", "fold-interrupted") : ""}
       <time class="time-below">${fmtTime(m.ts)}</time>
       ${tokenLineHTML(m)}
@@ -874,21 +886,57 @@ async function submitInput(){
   pendingAttach = []; renderAttachPreview(); syncComposer();
   await sendUser(text, media);
 }
+/* 链接读取：本轮新消息含链接时经小后端抓取正文，存入消息 linkReads 后注入请求。
+   历史消息不重复抓取；正文不进 m.text，记忆碎片只记原文。失败如实标注，幽不会瞎猜。 */
+async function fetchLinkReads(m){
+  const urls = ChatCore.extractUrls(m.text, 2);
+  if(!urls.length) return;
+  m.linkReads = urls.map(url=>({url, status:"pending"}));
+  await dbPut("messages", m); renderMessages(); scrollChat(true);
+  await Promise.all(m.linkReads.map(async r=>{
+    try{
+      const ctl = new AbortController();
+      const timer = setTimeout(()=>ctl.abort(), 10000);
+      const resp = await fetch("/api/fetch-url", {method:"POST", credentials:"same-origin",
+        signal:ctl.signal, headers:{"content-type":"application/json"},
+        body:JSON.stringify({url:r.url})});
+      clearTimeout(timer);
+      const j = await resp.json().catch(()=>null);
+      if(resp.ok && j && j.ok && j.text){
+        r.status = "ok"; r.title = j.title || ""; r.text = j.text; r.finalUrl = j.url || r.url;
+      }else{
+        r.status = "fail";
+        r.error = (j && j.error) || (resp.status === 404 ? "当前入口无读取服务" : "读取服务返回 " + resp.status);
+      }
+    }catch(e){
+      r.status = "fail";
+      r.error = e && e.name === "AbortError" ? "读取超时" : "无法连接读取服务";
+    }
+  }));
+  await dbPut("messages", m); renderMessages(); scrollChat(true);
+  const okN = m.linkReads.filter(r=>r.status==="ok").length;
+  logActivity("system","链接读取",
+    okN ? "已读取 " + okN + " 个链接正文并随消息发送。" : "链接读取失败，已如实告知幽未读到内容。").catch(()=>{});
+}
 async function sendUser(text, media){
   const m = {id:uid(), role:"me", text, media, ts:Date.now()};
   buzz();
   messages.push(m); await dbPut("messages", m); renderMessages(); scrollChat(true);
+  if(S.linkRead !== false && ChatCore.extractUrls(text, 1).length){
+    try{ await fetchLinkReads(m); }catch(_){/* 读取失败不阻塞发送 */}
+  }
   await replyFromYou();
 }
 function historyForApi(recall, beforeIdx, format){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
   const recent = scope.slice(-40);
-  let lastImgIdx = -1, lastFileIdx = -1;
+  let lastImgIdx = -1, lastFileIdx = -1, lastLinkIdx = -1;
   recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i;
-    if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i; });
+    if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i;
+    if(m.linkReads && m.linkReads.length) lastLinkIdx = i; });
   const hist = recent.map((m,i)=>({
     role: m.role==="you" ? "assistant" : "user",
-    content: ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx}) }))
+    content: ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}) }))
     .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
@@ -2918,6 +2966,8 @@ function setupSettingsLayout(){
     <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
+    <label class="check-field"><input type="checkbox" id="setLinkRead"><span>链接读取</span></label>
+    <p class="hint">消息含链接时自动读取网页正文并随消息发送，单条消息最多读取前两个链接。防爬或需登录的站点可能读取失败，届时如实标注。</p>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
     <label class="check-field"><input type="checkbox" id="showYouName"><span>显示对方名称</span></label>
     <label class="check-field"><input type="checkbox" id="showMyName"><span>显示本人名称</span></label>
@@ -3317,6 +3367,9 @@ function bindDiy(){
   const stk=$("#showTokens");
   if(stk){ stk.checked=!!S.showTokens;
     stk.onchange=async()=>{S.showTokens=stk.checked;await saveSettings();renderMessages();}; }
+  const lr=$("#setLinkRead");
+  if(lr){ lr.checked=S.linkRead!==false;
+    lr.onchange=async()=>{S.linkRead=lr.checked;await saveSettings();}; }
   const hp=$("#setHaptics");
   if(hp){ hp.checked=S.haptics!==false;
     hp.onchange=async()=>{S.haptics=hp.checked;await saveSettings();buzz(14);}; }

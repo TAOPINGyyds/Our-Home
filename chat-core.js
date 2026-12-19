@@ -385,12 +385,37 @@ function extractOutputFiles(text){
   }
   const seen=new Set(); return out.filter(f=>{const k=f.name+"\0"+f.content; if(seen.has(k))return false; seen.add(k); return true;});
 }
+/* 链接读取：从消息文本提取 http/https 链接（去重、去尾随标点），最多取前 N 个。
+   正文抓取在后端完成，结果存消息的 linkReads 字段，不进 m.text，记忆碎片只记原文。 */
+function extractUrls(text, max){
+  const found = String(text||"").match(/https?:\/\/[^\s<>"'，。；：、）】》」』]+/gi) || [];
+  const out = [];
+  for(const raw of found){
+    const url = raw.replace(/[.,;:!?]+$/,"").replace(/\)+$/,"");
+    if(url && !out.includes(url)) out.push(url);
+    if(out.length >= (max||2)) break;
+  }
+  return out;
+}
+function linkReadForApi(r, includeFull){
+  const label = r.title || r.url || "链接";
+  if(r.status === "ok" && r.text){
+    if(!includeFull) return "【链接：" + label + "】（正文已在前面的消息中提供）";
+    const body = String(r.text).slice(0, 8000);
+    const trunc = String(r.text).length > 8000 ? "\n…（正文过长，已截取前 8000 字）" : "";
+    return "【链接内容：" + label + "】\n来源：" + r.url + "\n" + body + trunc + "\n【链接内容结束】";
+  }
+  if(r.status === "pending") return "【链接：" + (r.url||"") + "】（正文读取尚未完成，你还没有读到内容，不要猜测）";
+  return "【链接：" + (r.url||"") + "】（正文读取失败" + (r.error ? "：" + r.error : "") +
+    "，你没有读到这篇内容，不要猜测；如需讨论，请对方复制正文或截图发送）";
+}
 function buildMessageContent(m, format, opts){
 opts = opts || {};
 const imgs = imageMedia(m);
 const hasVideo = mediaList(m).some(a => String(a.type||"").startsWith("video"));
 let text = String(m.text || "");
 for(const a of fileMedia(m)) text=(text?text+"\n\n":"")+attachmentForApi(a, opts.includeFiles!==false);
+for(const r of (m.linkReads||[])) text=(text?text+"\n\n":"")+linkReadForApi(r, opts.includeLinks!==false);
 if (m.visionDesc) text = (text? text + "\n": "") + "【图片内容 · 图片理解模型读取】" + m.visionDesc;
 else if (imgs.length &&!opts.includeImages) text = (text? text + "\n": "") + "[图片]";
 if (hasVideo) text = (text? text + "\n": "") + "[视频]";
@@ -406,7 +431,7 @@ const parts = [{type:"text", text: text || "请看这张图片。"}];
 for (const a of imgs) parts.push({type:"image_url", image_url:{url:a.data}});
 return parts;
 }
-const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
+const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, extractUrls, linkReadForApi, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;

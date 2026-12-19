@@ -145,6 +145,146 @@ async function runProactive(env) {
   return { due: due.length, pushed };
 }
 
+
+/* 链接读取：服务端抓取公开网页正文，供幽阅读讨论。
+   只允许 http/https 公开地址，拒绝本机/内网/云元数据地址（SSRF 防护）；
+   重定向逐跳复检；超时与大小均设上限；提取标题与正文纯文本返回。
+   防爬站点（如小红书）可能抓不到，如实返回失败原因，前端会告知幽不要猜测。 */
+const FETCH_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36";
+function isPrivateHost(hostname){
+  const h = String(hostname||"").toLowerCase().replace(/^\[|\]$/g,"");
+  if(!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
+     h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home")) return true;
+  if(h === "::1" || h.startsWith("fe80:") || h.startsWith("fc") && h.includes(":") ||
+     h.startsWith("fd") && h.includes(":")) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if(m){
+    const [a,b] = [Number(m[1]), Number(m[2])];
+    if(a===0 || a===10 || a===127 || a>=224) return true;
+    if(a===172 && b>=16 && b<=31) return true;
+    if(a===192 && b===168) return true;
+    if(a===169 && b===254) return true;      // 云元数据
+    if(a===100 && b>=64 && b<=127) return true;
+    if(a===192 && b===0) return true;
+    if(a===198 && (b===18 || b===19)) return true;
+  }
+  return false;
+}
+function checkFetchUrl(raw){
+  let u;
+  try{ u = new URL(String(raw||"")); }catch(_){ return {error:"链接格式不正确"}; }
+  if(u.protocol !== "http:" && u.protocol !== "https:") return {error:"仅支持 http/https 链接"};
+  if(u.username || u.password) return {error:"链接不得包含账号密码"};
+  if(isPrivateHost(u.hostname)) return {error:"不读取本机或内网地址"};
+  return {url:u};
+}
+const decodeEntities = t => String(t||"")
+  .replace(/&#x([0-9a-fA-F]+);/g, (_,h)=>String.fromCodePoint(parseInt(h,16)))
+  .replace(/&#(\d+);/g, (_,d)=>String.fromCodePoint(Number(d)))
+  .replace(/&nbsp;/gi," ").replace(/&quot;/gi,'"').replace(/&apos;/gi,"'")
+  .replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/&amp;/gi,"&");
+function cleanText(t){
+  return decodeEntities(t).replace(/[ \t\u3000]+/g," ")
+    .replace(/\n[ \t]+/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+function metaContent(html, keys){
+  for(const key of keys){
+    const re = new RegExp("<meta[^>]+(?:property|name)=[\"']" + key +
+      "[\"'][^>]*content=[\"']([^\"']*)[\"']", "i");
+    const m = html.match(re) || html.match(new RegExp(
+      "<meta[^>]+content=[\"']([^\"']*)[\"'][^>]*(?:property|name)=[\"']" + key + "[\"']", "i"));
+    if(m && m[1].trim()) return cleanText(m[1]);
+  }
+  return "";
+}
+/* 部分站点（如小红书）正文藏在页面脚本的 JSON 里，尝试捞标题与正文字段 */
+function scriptJsonText(html){
+  const pick = field => {
+    const re = new RegExp('"' + field + '"\\s*:\\s*"((?:\\\\.|[^"\\\\]){8,})"');
+    const m = html.match(re);
+    if(!m) return "";
+    try{ return cleanText(JSON.parse('"' + m[1] + '"')); }catch(_){ return ""; }
+  };
+  const desc = pick("desc") || pick("articleBody") || pick("content");
+  const title = pick("title") || pick("headline");
+  return {title, text:desc};
+}
+function extractHtmlText(html){
+  const src = String(html||"");
+  let title = metaContent(src, ["og:title","twitter:title"]);
+  if(!title){ const m = src.match(/<title[^>]*>([\s\S]*?)<\/title>/i); if(m) title = cleanText(m[1]); }
+  const desc = metaContent(src, ["og:description","description","twitter:description"]);
+  const fromScript = scriptJsonText(src);
+  let body = src
+    .replace(/<script[\s\S]*?<\/script>/gi," ")
+    .replace(/<style[\s\S]*?<\/style>/gi," ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi," ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi," ")
+    .replace(/<!--[\s\S]*?-->/g," ")
+    .replace(/<(nav|header|footer|aside|form)[\s\S]*?<\/\1>/gi," ");
+  const article = body.match(/<article[\s\S]*?<\/article>/i) ||
+                  body.match(/<main[\s\S]*?<\/main>/i);
+  if(article && article[0].length > 400) body = article[0];
+  body = body
+    .replace(/<br\s*\/?>/gi,"\n")
+    .replace(/<\/(p|div|section|article|li|h[1-6]|tr|blockquote)>/gi,"\n")
+    .replace(/<[^>]+>/g," ");
+  let text = cleanText(body);
+  // 正文太短时用脚本 JSON / 摘要兜底（防爬站常见）
+  if(text.length < 120 && fromScript.text.length > text.length) text = fromScript.text;
+  if(text.length < 40 && desc) text = desc;
+  if(!title && fromScript.title) title = fromScript.title;
+  return {title: title.slice(0,200), text: text.slice(0,12000),
+    truncated: text.length > 12000};
+}
+async function fetchUrlText(rawUrl){
+  let check = checkFetchUrl(rawUrl);
+  if(check.error) return {ok:false, error:check.error};
+  let url = check.url;
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), 8000);
+  try{
+    for(let hop=0; hop<=5; hop++){
+      const resp = await fetch(url.toString(), {signal:ctl.signal, redirect:"manual",
+        headers:{"user-agent":FETCH_UA,
+          "accept":"text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+          "accept-language":"zh-CN,zh;q=0.9,en;q=0.6"}});
+      if(resp.status >= 300 && resp.status < 400){
+        const loc = resp.headers.get("location");
+        if(!loc) return {ok:false, error:"站点跳转异常（" + resp.status + "）"};
+        check = checkFetchUrl(new URL(loc, url).toString());
+        if(check.error) return {ok:false, error:check.error};
+        url = check.url; continue;
+      }
+      if(!resp.ok) return {ok:false, error:"站点返回 " + resp.status + "，可能需要登录或拒绝抓取"};
+      const ct = (resp.headers.get("content-type")||"").toLowerCase();
+      if(ct && !/text\/html|text\/plain|application\/xhtml|application\/json/.test(ct))
+        return {ok:false, error:"链接不是网页文本（" + ct.split(";")[0] + "）"};
+      const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+      let raw = "";
+      if(reader){
+        const dec2 = new TextDecoder(); let bytes = 0;
+        while(true){
+          const {done, value} = await reader.read(); if(done) break;
+          bytes += value.length;
+          raw += dec2.decode(value, {stream:true});
+          if(bytes > 1500000){ try{ await reader.cancel(); }catch(_){} break; }
+        }
+        raw += dec2.decode();
+      }else raw = await resp.text();
+      const isHtml = /<html|<!doctype|<body|<title/i.test(raw.slice(0,2000));
+      const out = isHtml ? extractHtmlText(raw)
+        : {title:"", text:cleanText(raw).slice(0,12000), truncated:raw.length>12000};
+      if(!out.text || out.text.length < 20)
+        return {ok:false, error:"未抓到正文，站点可能需要登录或有防爬限制"};
+      return {ok:true, url:url.toString(), title:out.title, text:out.text, truncated:out.truncated};
+    }
+    return {ok:false, error:"跳转次数过多"};
+  }catch(e){
+    return {ok:false, error: e && e.name === "AbortError" ? "读取超时" : "无法连接该站点"};
+  }finally{ clearTimeout(timer); }
+}
+
 async function handleApi(req, env, url) {
   const path = url.pathname;
   if (path === "/api/status") {
@@ -166,6 +306,11 @@ async function handleApi(req, env, url) {
     return new Response(null, { status: 303, headers: { Location: "/", "set-cookie": cookie } });
   }
   if (!(await authed(req, env))) return json({ ok: false, error: "未登录" }, 401);
+  if (path === "/api/fetch-url" && req.method === "POST") {
+    const { url: target } = await req.json().catch(() => ({}));
+    if (!target) return json({ ok: false, error: "缺少链接" }, 400);
+    return json(await fetchUrlText(target));
+  }
   if (path === "/api/logout" && req.method === "POST") {
     return json({ ok: true }, 200,
       { "set-cookie": "home_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
@@ -253,4 +398,4 @@ export default {
     ctx.waitUntil(runProactive(env).catch(() => {}));
   },
 };
-export { runProactive, handleApi };
+export { runProactive, handleApi, fetchUrlText, extractHtmlText, checkFetchUrl, isPrivateHost };
