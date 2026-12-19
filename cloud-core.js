@@ -18,6 +18,11 @@ function sanitizeSettings(S) {
 function mergeSettings(local, remote) {
   const out = { ...(local || {}) };
   if (!remote || typeof remote !== "object") return out;
+  // 自动写回开关按它自己的改动时间判新旧，不随整份设置时间戳走：
+  // 别的入口一次无关保存刷新的 _savedAt，不能把刚打开的开关盖回关闭。
+  const localAutoAt = Number(out._ombreAutoAt) || 0;
+  const remoteAutoAt = Number(remote._ombreAutoAt) || 0;
+  const keepLocalAuto = localAutoAt >= remoteAutoAt && typeof out.ombreAuto === "boolean";
   const localNewer = (Number(out._savedAt) || 0) > (Number(remote._savedAt) || 0);
   const isEmpty = v => v == null || v === "" || (Array.isArray(v) && !v.length);
   if (localNewer) {
@@ -36,6 +41,9 @@ function mergeSettings(local, remote) {
         continue;
       }
       if (isEmpty(out[k])) out[k] = v;
+    }
+    if (!keepLocalAuto && typeof remote.ombreAuto === "boolean") {
+      out.ombreAuto = remote.ombreAuto; out._ombreAutoAt = remoteAutoAt;
     }
     return out;
   }
@@ -60,6 +68,7 @@ function mergeSettings(local, remote) {
     }
     out[k] = v;
   }
+  if (keepLocalAuto) { out.ombreAuto = local.ombreAuto; out._ombreAutoAt = localAutoAt; }
   out._savedAt = Math.max(Number(local && local._savedAt) || 0, Number(remote._savedAt) || 0) || out._savedAt;
   return out;
 }

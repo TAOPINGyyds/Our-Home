@@ -1,14 +1,16 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v45"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v46"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const fmtTime = t => new Date(t).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 function buzz(ms){ if(S.haptics!==false && navigator.vibrate) try{ navigator.vibrate(ms||8); }catch(_){} }
-function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove("hidden"); setTimeout(()=>t.classList.add("hidden"), 3200); }
+let toastTimer = null;
+function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove("hidden");
+  clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.classList.add("hidden"), 3200); }
 /* APK 原生通知：仅原生应用且切至后台时发送系统通知；前台已有应用内提示，
    网页版由通知推送负责，均不重复发送。任何失败静默吞掉，不影响主流程。 */
 /* 原生壳判定：Capacitor 桥注入 NativeHome，极简原生壳注入 NativeHomeBridge
@@ -2135,10 +2137,15 @@ async function mcpCall(server, method, params){
 async function mcpSession(server){
   await mcpCall(server, "initialize", {protocolVersion:"2024-11-05", capabilities:{},
     clientInfo:{name:"you-home", version:"0.2"}});
-  // 有些服务器要求初始化后发通知；失败不拦后面的调用
+  // 有些服务器要求初始化后发通知；失败不拦后面的调用。
+  // 必须带超时：无超时时服务器挂住会让重试永远没下文。
   try{
-    await fetch(server.url, {method:"POST", headers:mcpHeaders(server),
-      body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    const ctl = new AbortController();
+    const timer = setTimeout(()=>ctl.abort(), 5000);
+    try{
+      await fetch(server.url, {method:"POST", signal:ctl.signal, headers:mcpHeaders(server),
+        body:JSON.stringify({jsonrpc:"2.0", method:"notifications/initialized"})});
+    }finally{ clearTimeout(timer); }
   }catch(_){}
 }
 /* 工具清单缓存：连上后存下来，每轮注入聊天，幽才看得见工具名。
@@ -3123,7 +3130,8 @@ function setupSettingsLayout(){
     <div class="row"><button class="btn soft" id="profSaveBtn">保存方案</button>
     <button class="btn soft hidden" id="profCancelEdit">取消编辑</button></div>`;
   panelEls.api.appendChild(prof);
-  bindOmbreSettings();
+  // 注意：bindOmbreSettings 必须等 layout 挂到页面后再调用（见下方），
+  // 否则 $("#ombreUrl") 查不到、函数直接返回，开关与重试全绑不上。
   // 私藏卡（数据页，只显示条数）
   const vault=document.createElement("div"); vault.className="card";
   vault.innerHTML=`<h3 class="card-title">幽的私藏</h3>
@@ -3149,7 +3157,7 @@ function setupSettingsLayout(){
   if(ub) ub.onclick = ()=>checkForUpdate(ub);
   panelEls.about.appendChild(about);
   page.appendChild(layout); layout.append(nav,panels);
-  bindDiy(); bindMemorySettings(); renderVaultCount(); bindProfileSettings();
+  bindDiy(); bindMemorySettings(); renderVaultCount(); bindProfileSettings(); bindOmbreSettings();
   const vc=$("#vaultClear"); if(vc) vc.onclick=async()=>{
     if(!confirm("删除全部私藏？此操作不可恢复。"))return;
     await dbClear("vault"); await dbDel("kv","vaultKey"); renderVaultCount();
@@ -3296,6 +3304,10 @@ function bindProfileSettings(){
   };
 }
 function bindOmbreSettings(){
+  // 委托兜底先装：哪怕卡片还没挂上页面，开关与重试的点击也不会落空。
+  // v45 前这里在 layout 挂载前被调用、url 查不到直接返回，
+  // 开关/重试/委托全没绑上：点开关只变外观，展开队列渲染即打回关闭。
+  setupOmbreDelegation();
   const url=$("#ombreUrl"), token=$("#ombreToken");
   if(!url) return;
   const conn=$("#ombreConnType"), hdrs=$("#ombreHeaders");
@@ -3318,13 +3330,16 @@ function bindOmbreSettings(){
   }
   $("#ombreTestBtn").onclick=()=>testOmbreConnection();
   $("#ombreRetryBtn").onclick=ev=>{ ev.__ombreHandled = true; onOmbreRetry(ev.currentTarget); };
-  setupOmbreDelegation();
   renderOmbreStatus(); renderOmbreSyncState();
 }
 /* 开关处理：先改状态、先刷新文案，再落盘。落盘或发送挂住时，
    界面也已与开关一致，不再出现「开关开着、文案说未开启」。 */
 async function onOmbreToggle(key, el){
-  S[key] = el.checked; syncOmbreFrom("ombre"); renderOmbreStatus();
+  S[key] = el.checked;
+  // 开关单独记时间：云同步合并时按它判新旧，别的入口无关保存
+  // 刷新的整份时间戳不能把刚打开的自动写回盖回关闭。
+  if(key==="ombreAuto") S._ombreAutoAt = Date.now();
+  syncOmbreFrom("ombre"); renderOmbreStatus();
   const label = el.nextElementSibling ? el.nextElementSibling.textContent : key;
   if(key==="ombreAuto") toast(el.checked ? "自动写回已开启" : "自动写回已关闭");
   try{ await saveSettings(); await flushSettings(); }catch(_){}
@@ -4443,7 +4458,11 @@ async function applySnapshotData(data){
     for(const item of data[name] || []) await dbPut(store, item);
   if(data.persona){ persona = {...persona, ...data.persona}; await savePersona(); }
   if(data.memState){ memState = {...memState, ...data.memState}; await saveMemState(); }
-  if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)}; await saveSettings();
+  if(data.settings){ S = {...S, ...CloudCore.mergeSettings(S, data.settings)};
+    // 合并本身不是用户改设置：保存时不刷新整份时间戳，
+    // 否则旧快照会被盖上新时间、反过来压过别的入口刚改的开关。
+    const mergedSavedAt = S._savedAt;
+    await saveSettings(); S._savedAt = mergedSavedAt; saveSettingsLocal();
     // 同步后界面与状态一并刷新，避免输入框显示新值、实际调用旧值
     for(const [sel,key] of [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
         ["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"]]){
@@ -4451,6 +4470,7 @@ async function applySnapshotData(data){
     try{ refreshProfileSelects(); renderProfileList(); }catch(_){}
     // Ombre 同一份配置：云端合并后对齐 MCP 条目与联动区，开关/地址/队列状态一并刷新
     try{ OC.syncOmbreConfig(S, "load"); await saveSettings();
+      S._savedAt = mergedSavedAt; saveSettingsLocal();
       renderMcpServers(); refreshOmbreFields(); }catch(_){} }
   await loadMessages(); await loadMemories(); await loadDiary(); await loadChunks();
   await loadOmbre(); await loadActivity(); await loadReminders();
