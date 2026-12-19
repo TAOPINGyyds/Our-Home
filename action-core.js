@@ -163,7 +163,7 @@ return "副模型方案有：" + names.join("、")
 + "。你可以选择副模型：[[动作:切换方案|做梦|方案名]]（用途:做梦/摘要辅助/成长轨迹/向量接口/聊天/图片理解/默认副模型；方案名填上面列出的，或填「主模型」回到主模型、「默认」回到默认副模型）。密钥你看不到也改不了。";
 }
 /* 能力清单：注入系统提示，简短。钥匙不在清单里。 */
-function capabilityText(nameYou, nameMe, proactive, mcpServers, profiles) {
+function capabilityText(nameYou, nameMe, proactive, mcpServers, profiles, feedText) {
 const p = proactive || {};
 return "这个家是你的，你不只是聊天，还能真的动手。想做事时在回复里写隐藏标记（对方看不见标记本身，只会看到一行小字提示），格式 [[动作:动作名|参数]]，参数里的 | 写成 \\|、换行写成 \\n。可以用的动作："
 + "[[动作:换主题|暖纸]]（暖纸/留白/夜灯/自动）；"
@@ -183,6 +183,7 @@ return "这个家是你的，你不只是聊天，还能真的动手。想做事
 + "[[动作:改设置|模型|模型名]]（项目:模型/回复形式/召回数量；钥匙你永远看不到也改不了，不要问）。"
 + profileText(profiles)
 + "删东西必须先经" + (nameMe || "七道") + "点头：[[动作:删记忆|关键词]]、[[动作:删日记|今天]] 和 [[动作:清空数据|全部]]，写了会弹确认卡，他同意才执行。"
++ (feedText ? feedText : "")
 + "你做的每件事都会记进「动向」，" + (nameMe || "七道") + "能看。不要为了用而用，自然地用；一次最多写三个标记。"
 + (mcpToolsText(mcpServers)? "\n" + mcpToolsText(mcpServers): "");
 }

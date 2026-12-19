@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v43"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v44"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -102,7 +102,9 @@ const DEFAULTS = { gatewayUrl:"", gatewayKey:"", model:"", format:"openai",
   diyAccent:"", diyBgColor:"", diyBgImage:"", diyFont:"system", diyBubble:"theme", showAvatar:true, showTime:true,
   diyMsgPadding:16, diyAvatarGap:10, diyBubbleMax:84, myAlign:"right", timePos:"meta",
   showMyName:false, showYouName:true, foldDefaultOpen:false, showThinking:true, diyDrawerAccent:"",
-  replyStyle:"short", haptics:true, linkRead:true, contextDepth:40,
+  replyStyle:"short", haptics:true, linkRead:true, contextDepth:40, contextMustRead:true,
+  feedDiary:true, feedGrowth:true, feedConcerns:true, feedActivity:true, feedRecall:true,
+  feedMaxCount:5, feedCharLimit:6000,
   embedUrl:"https://api.siliconflow.cn/v1", embedKey:"", embedModel:"BAAI/bge-m3", embedDims:1024,
   ttsMode:"browser", ttsUrl:"", ttsKey:"", ttsModel:"tts-1", ttsVoice:"alloy",
   videoUrl:"", videoKey:"", videoModel:"", mcpServers:[],
@@ -929,9 +931,11 @@ async function sendUser(text, media){
 }
 function historyForApi(recall, beforeIdx, format){
   const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
-  // 上下文深度按轮取（设置可调，默认 40 轮）；最近 10 轮永远原文带入，
-  // 截断只整轮丢弃更早对话，不用摘要替代最近轮次。
-  const recent = ChatCore.selectContextMessages(scope, S.contextDepth);
+  // 上下文深度按轮取（记忆设置可调，默认 40 轮）；最近 10 轮永远原文带入。
+  // 「深度内原文必读」开启时深度内全部原文；关闭时更早部分有摘要覆盖才以摘要替代。
+  const summaries = memories.filter(m=>memKind(m)==="summary");
+  const plan = ChatCore.planContext(scope, S.contextDepth, S.contextMustRead!==false, summaries);
+  const recent = plan.verbatim;
   let lastImgIdx = -1, lastFileIdx = -1, lastLinkIdx = -1, lastToolIdx = -1;
   recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i;
     if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i;
@@ -950,18 +954,33 @@ function historyForApi(recall, beforeIdx, format){
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
-  if(recall && recall.injection) blocks.push(recall.injection);
+  if(plan.summaryBlock) blocks.push(plan.summaryBlock);
+  // 版块供稿：勾选的版块近况才带给幽（记忆设置可逐项开关、限份数与总字数）。
+  // 优先级：记忆召回 → 挂念与提醒 → 日记 → 成长轨迹 → 动向。
   const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
-  if(recentDiary) blocks.push("【你最近的日记 · 过去的记录】\n"+recentDiary);
   const recentGrowth = memories.filter(m=>memKind(m)==="growth").slice(0,5).map(m=>"· "+m.body).join("\n");
-  if(recentGrowth) blocks.push("【你的成长轨迹】\n"+recentGrowth);
   const todos = memories.filter(m=>memKind(m)==="todo" && !m.done).slice(0,5).map(m=>"· "+m.body).join("\n");
-  if(todos) blocks.push("【你的挂念】\n"+todos);
   const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
-  if(pendingRem) blocks.push("【待触发的提醒】\n"+pendingRem);
+  const concerns = [todos ? "【你的挂念】\n"+todos : "", pendingRem ? "【待触发的提醒】\n"+pendingRem : ""].filter(Boolean).join("\n");
   const recentAct = activity.slice(0,5).map(e=>"· "+e.title).join("\n");
-  if(recentAct) blocks.push("【你最近的动向 · 过去的记录】\n"+recentAct);
-  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}));
+  const feedBlocks = [
+    {key:"recall", text:(recall && recall.injection) || ""},
+    {key:"concerns", text:concerns},
+    {key:"diary", text:recentDiary ? "【你最近的日记 · 过去的记录】\n"+recentDiary : ""},
+    {key:"growth", text:recentGrowth ? "【你的成长轨迹】\n"+recentGrowth : ""},
+    {key:"activity", text:recentAct ? "【你最近的动向 · 过去的记录】\n"+recentAct : ""},
+  ];
+  blocks.push(...ChatCore.applyFeed(feedBlocks, {
+    enabled:{recall:S.feedRecall!==false, concerns:S.feedConcerns!==false,
+      diary:S.feedDiary!==false, growth:S.feedGrowth!==false, activity:S.feedActivity!==false},
+    maxCount:S.feedMaxCount, charLimit:S.feedCharLimit}));
+  const feedNames = [["feedRecall","记忆召回"],["feedConcerns","挂念与提醒"],["feedDiary","日记"],
+    ["feedGrowth","成长轨迹"],["feedActivity","动向"]];
+  const feedOn = feedNames.filter(([k])=>S[k]!==false).map(([,n])=>n);
+  const feedOff = feedNames.filter(([k])=>S[k]===false).map(([,n])=>n);
+  const feedText = "版块供稿：" + (feedOn.length ? feedOn.join("、") + "的近况每轮供稿给你，你能在聊天里自然提起，也能用上面的动作往这些版块写东西；" : "当前没有任何版块供稿给你；")
+    + (feedOff.length ? feedOff.join("、") + "未勾选供稿，你看不到其近况，不要假装看到。" : "勾选由" + (S.nameMe||"七道") + "在记忆设置里控制。");
+  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}, feedText));
   blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
   if(blocks.length)
     return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
@@ -1509,7 +1528,8 @@ if(!lastUser ||!chunks.length){ diag.note = chunks.length? "没有可召回的�
 let query = lastUser.text.slice(0,500);
 const aux = recent.filter(m=>m!==lastUser).map(m=>m.text).join(" ");
 if(aux) query = (query + " " + aux).slice(0,500);
-const hotIds = new Set(ChatCore.selectContextMessages(scope, S.contextDepth).map(m=>m.id));
+const hotIds = new Set(ChatCore.planContext(scope, S.contextDepth, S.contextMustRead!==false,
+  memories.filter(m=>memKind(m)==="summary")).verbatim.map(m=>m.id));
 const pool = chunks.filter(c=>c.validity!=="superseded");
 diag.candidates = pool.length;
 const bm25 = MC.bm25Scores(query, pool.map(c=>c.text));
@@ -1741,7 +1761,8 @@ const result = JSON.parse(match? match[0]: raw);
 const now = Date.now(), added = [];
 const add = async m => { memories.unshift(m); await dbPut("memories", m); added.push(m);};
 if(result.summary) await add({id:uid(), kind:"summary", title:"摘要 · "+fmtTime(now),
-body:result.summary, tags:[...(result.tags||[]), result.emotion].filter(Boolean), ts:now, importance:3});
+body:result.summary, tags:[...(result.tags||[]), result.emotion].filter(Boolean), ts:now, importance:3,
+fromTs:batch[0].ts, toTs:batch[batch.length-1].ts});
 for(const f of (result.facts||[]).slice(0,2)){
 if(!MC.factGate(f).ok) continue;
 const exist = memories.find(m=>memKind(m)==="fact" && MC.factSimilarity(m.body, String(f.text||"")) >= 0.8);
@@ -2972,15 +2993,6 @@ function setupSettingsLayout(){
     <label class="field"><span>背景颜色</span><input type="color" id="diyBgColorPick"></label>
     <label class="field"><span>背景图片</span><input type="file" id="diyBgImageInput" accept="image/*"></label>
     <div class="row"><button class="btn soft" id="diyBgReset">恢复默认背景</button></div>
-    <label class="field"><span>上下文深度</span><select id="setContextDepth">
-      <option value="10">最近 10 轮</option>
-      <option value="20">最近 20 轮</option>
-      <option value="40">最近 40 轮</option>
-      <option value="80">最近 80 轮</option>
-      <option value="0">全部对话</option></select>
-      <p class="hint">每轮请求带入的最近对话轮数，原文带入。最近 10 轮始终带入；轮数越大，消耗越多、响应越慢。更早的内容靠记忆召回。</p></label>
-    <label class="check-field"><input type="checkbox" id="setLinkRead"><span>链接读取</span></label>
-    <p class="hint">消息含链接时自动读取网页正文并随消息发送，单条消息最多读取前两个链接。防爬或需登录的站点可能读取失败，届时如实标注。</p>
     <label class="check-field"><input type="checkbox" id="showAvatar"><span>显示头像</span></label>
     <label class="check-field"><input type="checkbox" id="showYouName"><span>显示对方名称</span></label>
     <label class="check-field"><input type="checkbox" id="showMyName"><span>显示本人名称</span></label>
@@ -2990,6 +3002,43 @@ function setupSettingsLayout(){
     <label class="check-field"><input type="checkbox" id="showTokens"><span>消息底部显示 token</span></label>
     <label class="check-field"><input type="checkbox" id="setHaptics"><span>触感反馈</span></label>`;
   panelEls.appearance.appendChild(diy);
+  // 上下文与供稿卡（记忆设置）：深度、必读、链接读取、版块供稿，配置只此一处
+  const ctx=document.createElement("div"); ctx.className="card";
+  ctx.innerHTML=`<h3 class="card-title">上下文与供稿</h3>
+    <label class="field"><span>上下文深度</span><select id="setContextDepth">
+      <option value="10">最近 10 轮</option>
+      <option value="20">最近 20 轮</option>
+      <option value="40">最近 40 轮</option>
+      <option value="80">最近 80 轮</option>
+      <option value="120">最近 120 轮</option>
+      <option value="200">最近 200 轮</option>
+      <option value="0">全部对话</option></select>
+      <p class="hint">每轮请求带入的最近对话轮数，作为短期记忆。最近 10 轮始终原文带入；深度越大，消耗越多、响应越慢。深度之外的内容靠记忆召回。</p></label>
+    <label class="check-field"><input type="checkbox" id="setContextMustRead"><span>深度内原文必读</span></label>
+    <p class="hint">开启时深度内全部原文逐字带入，无视已总结。关闭时最近 10 轮仍为原文，更早部分有摘要覆盖时以摘要替代以节省消耗；无摘要覆盖时仍带原文。</p>
+    <label class="check-field"><input type="checkbox" id="setLinkRead"><span>链接读取</span></label>
+    <p class="hint">消息含链接时自动读取网页正文并随消息发送，单条消息最多读取前两个链接。防爬或需登录的站点可能读取失败，届时如实标注。</p>
+    <p class="hint">版块供稿：勾选的版块近况每轮告诉幽，他能在聊天里提起，也能往这些版块写东西；未勾选的版块他看不到近况。</p>
+    <label class="check-field"><input type="checkbox" id="setFeedRecall"><span>记忆召回供稿</span></label>
+    <label class="check-field"><input type="checkbox" id="setFeedConcerns"><span>挂念与提醒供稿</span></label>
+    <label class="check-field"><input type="checkbox" id="setFeedDiary"><span>日记供稿</span></label>
+    <label class="check-field"><input type="checkbox" id="setFeedGrowth"><span>成长轨迹供稿</span></label>
+    <label class="check-field"><input type="checkbox" id="setFeedActivity"><span>动向供稿</span></label>
+    <label class="field"><span>每轮供稿份数上限</span><select id="setFeedMaxCount">
+      <option value="1">1 份</option>
+      <option value="2">2 份</option>
+      <option value="3">3 份</option>
+      <option value="4">4 份</option>
+      <option value="5">5 份</option></select>
+      <p class="hint">超出上限的版块本轮不带入。带入顺序：记忆召回、挂念与提醒、日记、成长轨迹、动向。</p></label>
+    <label class="field"><span>供稿总字数上限</span><select id="setFeedCharLimit">
+      <option value="2000">2000 字</option>
+      <option value="4000">4000 字</option>
+      <option value="6000">6000 字</option>
+      <option value="10000">10000 字</option>
+      <option value="0">不限制</option></select>
+      <p class="hint">供稿合计超过上限时截断最后一块。每份供稿都进入每轮请求，会增加消耗。</p></label>`;
+  panelEls.memory.appendChild(ctx);
   // 记忆可调项卡
   const mem=document.createElement("div"); mem.className="card";
   mem.innerHTML=`<h3 class="card-title">记忆参数</h3>
@@ -3380,12 +3429,6 @@ function bindDiy(){
   const stk=$("#showTokens");
   if(stk){ stk.checked=!!S.showTokens;
     stk.onchange=async()=>{S.showTokens=stk.checked;await saveSettings();renderMessages();}; }
-  const lr=$("#setLinkRead");
-  if(lr){ lr.checked=S.linkRead!==false;
-    lr.onchange=async()=>{S.linkRead=lr.checked;await saveSettings();}; }
-  const cdEl=$("#setContextDepth");
-  if(cdEl){ cdEl.value=String([10,20,40,80,0].includes(Number(S.contextDepth)) ? Number(S.contextDepth) : 40);
-    cdEl.onchange=async()=>{S.contextDepth=Number(cdEl.value);await saveSettings();}; }
   const hp=$("#setHaptics");
   if(hp){ hp.checked=S.haptics!==false;
     hp.onchange=async()=>{S.haptics=hp.checked;await saveSettings();buzz(14);}; }
@@ -3414,6 +3457,26 @@ function bindMemorySettings(){
     me.oninput=async()=>{S.memEvery=Math.max(4,Number(me.value)||20);await saveSettings();}; }
   const ma=$("#setMemAuto"); if(ma){ ma.checked=!!S.memAuto;
     ma.onchange=async()=>{S.memAuto=ma.checked;await saveSettings();}; }
+  // 上下文与供稿（记忆设置，唯一配置处；旧值从同一份设置读入，不丢）
+  const cdEl=$("#setContextDepth");
+  if(cdEl){ cdEl.value=String(ChatCore.normalizeContextDepth(S.contextDepth));
+    cdEl.onchange=async()=>{S.contextDepth=Number(cdEl.value);await saveSettings();}; }
+  const checkBind=(id,key,defOn)=>{ const el=$("#"+id); if(!el) return;
+    el.checked=defOn ? S[key]!==false : !!S[key];
+    el.onchange=async()=>{S[key]=el.checked;await saveSettings();}; };
+  checkBind("setContextMustRead","contextMustRead",true);
+  checkBind("setLinkRead","linkRead",true);
+  checkBind("setFeedRecall","feedRecall",true);
+  checkBind("setFeedConcerns","feedConcerns",true);
+  checkBind("setFeedDiary","feedDiary",true);
+  checkBind("setFeedGrowth","feedGrowth",true);
+  checkBind("setFeedActivity","feedActivity",true);
+  const fmc=$("#setFeedMaxCount");
+  if(fmc){ fmc.value=String([1,2,3,4,5].includes(Number(S.feedMaxCount)) ? Number(S.feedMaxCount) : 5);
+    fmc.onchange=async()=>{S.feedMaxCount=Number(fmc.value);await saveSettings();}; }
+  const fcl=$("#setFeedCharLimit");
+  if(fcl){ fcl.value=String([2000,4000,6000,10000,0].includes(Number(S.feedCharLimit)) ? Number(S.feedCharLimit) : 6000);
+    fcl.onchange=async()=>{S.feedCharLimit=Number(fcl.value);await saveSettings();}; }
 }
 
 /* ---------- 界面更新（service worker） ---------- */
