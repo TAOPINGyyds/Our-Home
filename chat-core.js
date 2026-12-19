@@ -495,11 +495,11 @@ function planContext(messages, depthRounds, mustRead, summaries){
     })
     .sort((a, b) => (Number(a.fromTs) || Number(a.ts) || 0) - (Number(b.fromTs) || Number(b.ts) || 0));
   if(!covering.length) return {verbatim: windowMsgs, summaryBlock: "", replaced: 0};
-  let body = covering.map(s => "- " + String(s.body).trim()).join("\n");
+  let body = covering.map(s => "- " + (fmtMsgStamp(s.fromTs || s.ts) ? fmtMsgStamp(s.fromTs || s.ts) + " " : "") + String(s.body).trim()).join("\n");
   if(body.length > 2000) body = body.slice(0, 2000) + "\n…（摘要过长，已截取）";
   return {verbatim: recent, replaced: older.length,
     summaryBlock: "【更早对话摘要】「深度内原文必读」已关闭，以下摘要替代深度内更早的 "
-      + older.length + " 条原文；最近 " + MIN_CONTEXT_ROUNDS + " 轮仍为原文。摘要不是本人刚说的话。\n" + body};
+      + older.length + " 条原文；最近 " + MIN_CONTEXT_ROUNDS + " 轮仍为原文。摘要不是本人刚说的话，摘要里的时间词按其标注日期理解。\n" + body};
 }
 /* 版块供稿：勾选的版块近况才注入给幽。blocks 按优先级排列 [{key, text}]，
    enabled 关掉的整块不带；maxCount 限每轮份数；charLimit 限供稿总字数（0=不限），
@@ -537,10 +537,171 @@ function normalizeFeedCharLimit(s){
     s.feedCharLimit = 3000;
   return s;
 }
+
+/* ---------- v47：消息时间标注 ----------
+   每条历史消息带原始发送时间进请求，跨天带日期。
+   旧资料里的「今天/刚才」按其生成日期理解，不冒充当前。 */
+function fmtMsgStamp(ts){
+  const n = Number(ts);
+  if(!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  const pad = x => String(x).padStart(2, "0");
+  return "[" + d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate())
+    + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + "]";
+}
+function stampMessageContent(content, ts){
+  const stamp = fmtMsgStamp(ts);
+  if(!stamp) return content;
+  if(typeof content === "string") return content ? stamp + " " + content : stamp;
+  if(Array.isArray(content)){
+    const parts = content.map(x => x && typeof x === "object" ? {...x} : x);
+    const i = parts.findIndex(x => x && x.type === "text" && typeof x.text === "string");
+    if(i >= 0) parts[i] = {...parts[i], text: stamp + " " + parts[i].text};
+    else parts.unshift({type:"text", text:stamp});
+    return parts;
+  }
+  return content;
+}
+
+/* ---------- v47：过时挂念过滤 ----------
+   挂念里常同时躺着旧待办和更新的否定记录（如「等贴18号日记去重」
+   与「不要重写18号日记」），两条一起供稿会把幽反复拽回旧事。
+   规则：较新的否定/完成记录与较旧待办主题重叠时，旧待办不再供稿
+   （不删数据，只过滤注入，界面标注「已过时，不供稿」）。 */
+const CONCERN_NEGATION = /(不要|不用|无需|别再|不再|取消|放下|已完成|完成了|已改完|改完了|已处理|处理完了|已解决|解决了|已去重|去重完成|不用重写|不要重写|已过期|作废)/;
+function concernTokens(text){
+  const t = String(text || "").toLowerCase();
+  const tokens = new Set();
+  for(const m of t.matchAll(/\d+\s*号/g)) tokens.add(m[0].replace(/\s/g, ""));
+  for(const m of t.matchAll(/[a-z0-9]{2,}/g)) tokens.add(m[0]);
+  const cjk = t.replace(/[^一-鿿]/g, "");
+  for(let i = 0; i + 1 < cjk.length; i++) tokens.add(cjk.slice(i, i + 2));
+  return tokens;
+}
+function concernOverlap(a, b){
+  const ta = concernTokens(a), tb = concernTokens(b);
+  if(!ta.size || !tb.size) return 0;
+  let hit = 0;
+  for(const x of ta) if(tb.has(x)) hit++;
+  return hit / Math.min(ta.size, tb.size);
+}
+function filterStaleConcerns(todos){
+  const list = (Array.isArray(todos) ? todos : []).filter(t => t && !t.done);
+  const stale = [];
+  const staleIds = new Set();
+  for(const older of list){
+    for(const newer of list){
+      if(newer === older) continue;
+      if((Number(newer.ts) || 0) <= (Number(older.ts) || 0)) continue;
+      if(!CONCERN_NEGATION.test(String(newer.body || ""))) continue;
+      if(CONCERN_NEGATION.test(String(older.body || ""))) continue;
+      const sharedDay = [...concernTokens(older.body)].some(x => /^\d+号$/.test(x)
+        && concernTokens(newer.body).has(x));
+      if(sharedDay || concernOverlap(older.body, newer.body) >= 0.22){
+        stale.push({todo: older, by: newer});
+        staleIds.add(older.id);
+        break;
+      }
+    }
+  }
+  return {kept: list.filter(t => !staleIds.has(t.id)), stale, staleIds};
+}
+/* 工作记忆等自由文本里若还写着已过时待办，逐句加过期标注，
+   不删原文，只提醒模型以最新记录为准。 */
+function annotateStaleText(text, staleBodies){
+  const bodies = (staleBodies || []).filter(Boolean);
+  if(!text || !bodies.length) return String(text || "");
+  return String(text).split(/(?<=[。！？\n])/).map(sentence => {
+    if(!sentence.trim() || sentence.includes("可能已过时")) return sentence;
+    const hit = bodies.some(b => {
+      const sharedDay = [...concernTokens(sentence)].some(x => /^\d+号$/.test(x)
+        && concernTokens(b).has(x));
+      return sharedDay || concernOverlap(sentence, b) >= 0.3;
+    });
+    return hit ? sentence.replace(/\s*$/, "") + "（此项可能已过时，以最新记录为准）" : sentence;
+  }).join("");
+}
+
+/* ---------- v47：原始上下文查看器（纯函数部分） ----------
+   记录只存请求体：钥匙字段脱敏、图片数据省略，
+   不进云同步、不进备份。保留最近 20 轮。 */
+const INSPECTOR_KEEP = 20;
+const SECRET_KEY = /(authorization|api[-_]?key|x-api-key|token|secret|password|passwd|credential)/i;
+function redactPayload(value, keyHint){
+  if(keyHint && SECRET_KEY.test(keyHint)) return "[已脱敏]";
+  if(typeof value === "string"){
+    if(/^data:[^;]+;base64,/.test(value)) return "[图片/文件数据已省略 · " + value.length + " 字]";
+    if(/^(sk-|Bearer\s+)[A-Za-z0-9._-]{12,}/.test(value)) return "[已脱敏]";
+    return value;
+  }
+  if(Array.isArray(value)) return value.map(v => redactPayload(v, ""));
+  if(value && typeof value === "object"){
+    const out = {};
+    for(const [k, v] of Object.entries(value)) out[k] = redactPayload(v, k);
+    return out;
+  }
+  return value;
+}
+function trimInspectorRecords(records, keep){
+  const n = Number(keep) > 0 ? Math.round(Number(keep)) : INSPECTOR_KEEP;
+  return (Array.isArray(records) ? records : []).slice(0, n);
+}
+function contentText(content){
+  if(typeof content === "string") return content;
+  if(Array.isArray(content)) return content.map(p =>
+    p && p.type === "text" ? String(p.text || "")
+    : p && (p.type === "image" || p.type === "image_url") ? "[图片]" : "").join("\n");
+  return "";
+}
+function estimateTokens(text){
+  const t = String(text || "");
+  const cjk = (t.match(/[一-鿿぀-ヿ가-힯]/g) || []).length;
+  return Math.round(cjk + (t.length - cjk) / 4);
+}
+/* 把一轮请求拆成：背景注入块（逐块字数）+ 对话历史（条数/字数）+ 汇总 */
+function summarizePayload(payload){
+  const msgs = payload && Array.isArray(payload.messages) ? payload.messages : [];
+  const blocks = [];
+  let historyStart = 0;
+  if(msgs.length && msgs[0].role === "user" && contentText(msgs[0].content).includes("【背景资料】")){
+    const text = contentText(msgs[0].content);
+    const parts = text.split(/\n(?=【)/);
+    for(const part of parts){
+      const m = part.match(/^【([^】]+)】/);
+      blocks.push({title: m ? m[1] : "背景资料", chars: part.length, text: part});
+    }
+    historyStart = (msgs[1] && msgs[1].role === "assistant") ? 2 : 1;
+  }
+  const history = msgs.slice(historyStart).map(m => ({
+    role: m.role, chars: contentText(m.content).length, text: contentText(m.content)}));
+  const bgChars = blocks.reduce((n, b) => n + b.chars, 0);
+  const histChars = history.reduce((n, h) => n + h.chars, 0);
+  const totalChars = bgChars + histChars;
+  return {blocks, history, bgChars, histChars, totalChars,
+    estTokens: estimateTokens(blocks.map(b => b.text).join("") + history.map(h => h.text).join(""))};
+}
+function inspectorToMarkdown(record){
+  const sum = summarizePayload(record && record.payload);
+  const lines = ["# 原始上下文 · " + (record && record.timeLabel || ""),
+    "", "- 模型：" + ((record && record.model) || "未记录"),
+    "- 本轮消息：" + ((record && record.userPreview) || ""),
+    "- 总字数：" + sum.totalChars + "（背景注入 " + sum.bgChars
+      + " + 对话历史 " + sum.histChars + "），估算 token 约 " + sum.estTokens,
+    "", "## 背景注入块"];
+  for(const b of sum.blocks) lines.push("", "### 【" + b.title + "】（" + b.chars + " 字）", "", b.text);
+  lines.push("", "## 对话历史（" + sum.history.length + " 条）");
+  for(const h of sum.history) lines.push("", "### " + h.role + "（" + h.chars + " 字）", "", h.text);
+  lines.push("", "## 请求体 JSON", "", "```json",
+    JSON.stringify(record && record.payload, null, 2), "```", "");
+  return lines.join("\n");
+}
+
 const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, extractUrls, linkReadForApi, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
-  CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit};
+  CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
+  fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText,
+  INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload, inspectorToMarkdown, estimateTokens};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

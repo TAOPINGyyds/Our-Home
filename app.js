@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v46"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v47"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -51,7 +51,7 @@ function openDB(){ return new Promise((res, rej)=>{
   const done = (fn,v)=>{ if(!settled){ settled=true; fn(v); } };
   // 另一个窗口/旧版应用占着数据库升级时 open 会一直挂起——超时报错，绝不拖死启动
   setTimeout(()=>done(rej, new Error("本地数据库打开超时（可能被另一个窗口占着）")), 3500);
-  const r = indexedDB.open("you-home", 6);
+  const r = indexedDB.open("you-home", 7);
   r.onblocked = ()=>done(rej, new Error("本地数据库被另一个窗口占着，关掉其他窗口再刷新"));
   r.onupgradeneeded = () => { const d=r.result;
     if(!d.objectStoreNames.contains("messages")) d.createObjectStore("messages",{keyPath:"id"});
@@ -67,6 +67,8 @@ function openDB(){ return new Promise((res, rej)=>{
     if(!d.objectStoreNames.contains("activity")) d.createObjectStore("activity",{keyPath:"id"});
     if(!d.objectStoreNames.contains("reminders")) d.createObjectStore("reminders",{keyPath:"id"});
     if(!d.objectStoreNames.contains("groupMessages")) d.createObjectStore("groupMessages",{keyPath:"id"});
+    // 原始上下文记录：仅本机排查用，不进云同步、不进备份
+    if(!d.objectStoreNames.contains("contextLogs")) d.createObjectStore("contextLogs",{keyPath:"id"});
   };
   r.onsuccess = ()=>{ db=r.result; dbOk=true;
     db.onversionchange = ()=>{ try{ db.close(); }catch(_){} dbOk=false; };
@@ -944,17 +946,24 @@ function historyForApi(recall, beforeIdx, format){
     if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i;
     if(m.linkReads && m.linkReads.length) lastLinkIdx = i;
     if(ChatCore.isToolResult(m)) lastToolIdx = i; });
+  // 每条历史消息带原始发送时间：跨天带日期，幽据此分清昨天与今天
   const hist = recent.map((m,i)=>({
     role: m.role==="you" ? "assistant" : "user",
-    content: ChatCore.isToolResult(m)
+    content: ChatCore.stampMessageContent(ChatCore.isToolResult(m)
       ? ChatCore.toolResultForApi(m, i===lastToolIdx)
-      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}) }))
+      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}), m.ts) }))
     .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
-  blocks.push("【背景资料】以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准。");
-  if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】\n" + persona.workingMemory);
-  if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
-  if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
+  // 过时挂念先算出来：旧待办被更新的否定记录覆盖时不再供稿，
+  // 工作记忆里提到的同类旧待办加过期标注（不删数据）。
+  const allTodos = memories.filter(m=>memKind(m)==="todo" && !m.done);
+  const concernPlan = ChatCore.filterStaleConcerns(allTodos);
+  const staleBodies = concernPlan.stale.map(x=>x.todo.body);
+  const personaDate = persona.updatedAt ? "（更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
+  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。每条对话前的 [日期 时间] 是原始发送时间，判断「今天/昨天/刚才」以标注为准；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
+  if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
+  if(persona.stance) blocks.push("【你现在的态度】" + personaDate + "\n" + persona.stance);
+  if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】" + personaDate + "\n" + persona.imprint);
   const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial).slice(0,20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(plan.summaryBlock) blocks.push(plan.summaryBlock);
@@ -962,7 +971,7 @@ function historyForApi(recall, beforeIdx, format){
   // 优先级：记忆召回 → 挂念与提醒 → 日记 → 成长轨迹 → 动向。
   const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
   const recentGrowth = memories.filter(m=>memKind(m)==="growth").slice(0,5).map(m=>"· "+m.body).join("\n");
-  const todos = memories.filter(m=>memKind(m)==="todo" && !m.done).slice(0,5).map(m=>"· "+m.body).join("\n");
+  const todos = concernPlan.kept.slice(0,5).map(m=>"· "+m.body).join("\n");
   const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
   const concerns = [todos ? "【你的挂念】\n"+todos : "", pendingRem ? "【待触发的提醒】\n"+pendingRem : ""].filter(Boolean).join("\n");
   const recentAct = activity.slice(0,5).map(e=>"· "+e.title).join("\n");
@@ -1018,6 +1027,9 @@ async function describeLatestImage(beforeIdx){
     payload = {model:cfg.model||"default",
       messages:[{role:"user", content:ChatCore.buildMessageContent({text:prompt, media:m.media}, "openai", {includeImages:true})}]};
   }
+  // 原始上下文记录：只存脱敏后的请求体到本机，最近 20 轮，
+  // 不进云同步、不进备份；记录失败不影响聊天。
+  recordContextLog(payload, beforeIdx).catch(()=>{});
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("图片理解返回 " + resp.status);
   const j = await resp.json();
@@ -1973,7 +1985,7 @@ return `<div class="item" data-id="${m.id}"><h4>${esc(m.title)}</h4><p>${esc(m.b
 <div class="tags"><span class="tag-chip">${kindName}</span>
 ${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
 ${m.confidence!=null?`<span class="tag-chip">置信度 ${Math.round(m.confidence*100)}%</span>`:""}
-${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}</div>
+${m.done?'<span class="tag-chip">已完成</span>':""}${memKind(m)==="todo" && !m.done && ChatCore.filterStaleConcerns(memories.filter(x=>memKind(x)==="todo")).staleIds.has(m.id)?'<span class="tag-chip">已过时 · 不供稿</span>':""}${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}</div>
 <div class="when">${fmtTime(m.ts)}</div></div>`;
 }
 function bindMemItems(root){
@@ -1984,9 +1996,13 @@ showModal(`<h3>${esc(m.title)}</h3><p class="hint">${fmtTime(m.ts)}${m.source?" 
 <label class="field"><span>内容（可改）</span><textarea id="memEditBody" rows="6">${esc(m.body)}</textarea></label>
 ${m.evidence?`<p class="hint">证据原话：「${esc(m.evidence)}」</p>`:""}
 <div class="row"><button class="btn primary" id="memSave">保存修改</button>
+${memKind(m)==="todo" ? `<button class="btn soft" id="memDone">${m.done ? "恢复挂念" : "标记完成"}</button>` : ""}
 <button class="btn danger" id="memDel">删掉这条</button></div>`);
 $("#memSave").onclick = async ()=>{ m.body = $("#memEditBody").value; await dbPut("memories", m); closeModal(); renderPalace();};
 $("#memDel").onclick = async ()=>{ memories=memories.filter(x=>x.id!==m.id); await dbDel("memories",m.id); closeModal(); renderPalace();};
+const _md = $("#memDone");
+if(_md) _md.onclick = async ()=>{ m.done = !m.done; await dbPut("memories", m); closeModal(); renderPalace();
+  toast(m.done ? "挂念已标记完成，不再供稿" : "挂念已恢复"); };
 });
 }
 
@@ -2710,6 +2726,106 @@ const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视�
   <p class="full">以后接的时候有两条路：一是浏览器自带的 WebRTC（免费、点对点，需要一个小小的牵线服务）；二是接第三方视频服务（省事，但要花钱）。等你们想好了再选。</p>
   <p class="full">现在能用的：聊天里点「＋」发视频，幽能看到你发的视频文件；视频生成接口的配置位置在设置里留好了。</p>`);
 
+/* ---------- 原始上下文查看器 ----------
+   每轮把发给网关的请求体（脱敏后）存本机 IndexedDB，最近 20 轮。
+   只看前端发出层；网关加工层不在此列。不进云同步、不进备份导出。 */
+async function recordContextLog(payload, beforeIdx){
+  if(!dbOk) return;
+  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+  const lastUser = [...scope].reverse().find(m=>m.role==="me" && m.text);
+  const rec = {id: uid(), ts: Date.now(), timeLabel: ChatCore.fmtMsgStamp(Date.now()),
+    model: (payload && payload.model) || "",
+    userPreview: lastUser ? String(lastUser.text).slice(0, 60) : "",
+    payload: ChatCore.redactPayload(payload)};
+  await dbPut("contextLogs", rec);
+  const all = (await dbAll("contextLogs")).sort((a,b)=>b.ts-a.ts);
+  for(const old of all.slice(ChatCore.INSPECTOR_KEEP)) await dbDel("contextLogs", old.id);
+}
+/* 导出：优先系统分享（APK 里下载常失败），失败回退下载，再失败明说 */
+async function shareOrDownload(name, text, type){
+  const blob = new Blob([text], {type: type || "text/plain;charset=utf-8"});
+  try{
+    const file = new File([blob], name, {type: blob.type});
+    if(navigator.canShare && navigator.canShare({files:[file]})){
+      await navigator.share({files:[file], title:name});
+      toast("已通过系统分享导出");
+      return true;
+    }
+  }catch(e){
+    if(e && e.name === "AbortError"){ toast("已取消分享"); return false; }
+  }
+  try{
+    downloadFile(name, text, blob.type);
+    toast("已导出；若未见下载提示，改用复制按钮");
+    return true;
+  }catch(_){
+    toast("导出失败，请用复制按钮把内容粘贴发送");
+    return false;
+  }
+}
+async function copyText(text, okMsg){
+  try{ await navigator.clipboard.writeText(text); toast(okMsg || "已复制"); return true; }
+  catch(_){
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try{ ok = document.execCommand("copy"); }catch(_){}
+    ta.remove();
+    toast(ok ? (okMsg || "已复制") : "复制失败，请长按文本手动复制");
+    return ok;
+  }
+}
+async function openContextInspector(){
+  let logs = [];
+  try{ logs = (await dbAll("contextLogs")).sort((a,b)=>b.ts-a.ts); }catch(_){}
+  if(!logs.length){
+    showModal(`<h3>原始上下文</h3><p class="hint">暂无记录。发送一轮对话后，这里会留下最近 20 轮发给网关的请求体（钥匙已脱敏，仅存本机）。</p>`);
+    return;
+  }
+  showModal(`<h3>原始上下文</h3>
+    <p class="hint">每轮发给网关的请求体，钥匙已脱敏，仅存本机，不进云同步与备份。网关收到后另行注入的内容不在此列。</p>
+    <div class="queue-list">${logs.map((r,i)=>{
+      const sum = ChatCore.summarizePayload(r.payload);
+      return `<div class="item"><h4>${esc(r.timeLabel || fmtTime(r.ts))} · ${esc(r.model || "未记录模型")}</h4>
+        <p>${esc(r.userPreview || "（无文字消息）")}</p>
+        <div class="tags"><span class="tag-chip">总 ${sum.totalChars} 字</span>
+        <span class="tag-chip">注入 ${sum.bgChars} 字</span>
+        <span class="tag-chip">历史 ${sum.history.length} 条 · ${sum.histChars} 字</span>
+        <span class="tag-chip">估算 ${sum.estTokens} token</span></div>
+        <div class="row"><button class="btn soft" data-ctx-view="${i}">查看分段</button>
+        <button class="btn soft" data-ctx-copy="${i}">复制 JSON</button>
+        <button class="btn soft" data-ctx-export="${i}">导出 Markdown</button></div></div>`;
+    }).join("")}</div>`);
+  const body = $("#modalBody");
+  body.querySelectorAll("[data-ctx-copy]").forEach(b=>b.onclick=()=>
+    copyText(JSON.stringify(logs[Number(b.dataset.ctxCopy)].payload, null, 2), "整轮 JSON 已复制"));
+  body.querySelectorAll("[data-ctx-export]").forEach(b=>b.onclick=()=>{
+    const r = logs[Number(b.dataset.ctxExport)];
+    shareOrDownload("原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md",
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8");
+  });
+  body.querySelectorAll("[data-ctx-view]").forEach(b=>b.onclick=()=>{
+    const r = logs[Number(b.dataset.ctxView)];
+    const sum = ChatCore.summarizePayload(r.payload);
+    showModal(`<h3>原始上下文 · ${esc(r.timeLabel || "")}</h3>
+      <p class="hint">模型 ${esc(r.model || "未记录")} · 总 ${sum.totalChars} 字 · 估算 ${sum.estTokens} token · 背景注入 ${sum.bgChars} 字 · 对话历史 ${sum.history.length} 条 ${sum.histChars} 字</p>
+      <div class="row"><button class="btn soft" id="ctxBackBtn">返回列表</button>
+      <button class="btn soft" id="ctxCopyBtn">复制 JSON</button>
+      <button class="btn soft" id="ctxExportBtn">导出 Markdown</button></div>
+      ${sum.blocks.map(blk=>`<details class="item"><summary>【${esc(blk.title)}】· ${blk.chars} 字</summary>
+        <p style="white-space:pre-wrap;word-break:break-word">${esc(blk.text)}</p></details>`).join("")}
+      <h4>对话历史（${sum.history.length} 条）</h4>
+      ${sum.history.map(h=>`<details class="item"><summary>${esc(h.role)} · ${h.chars} 字</summary>
+        <p style="white-space:pre-wrap;word-break:break-word">${esc(h.text)}</p></details>`).join("")}`);
+    $("#ctxBackBtn").onclick = openContextInspector;
+    $("#ctxCopyBtn").onclick = ()=>copyText(JSON.stringify(r.payload, null, 2), "整轮 JSON 已复制");
+    $("#ctxExportBtn").onclick = ()=>shareOrDownload(
+      "原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md",
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8");
+  });
+}
+
 /* ---------- 备份 ---------- */
 $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
@@ -2717,10 +2833,7 @@ $("#exportBtn").onclick = async ()=>{
     ombreLedger, ombreMirror, ombreQueue,
     settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
-  a.download = "you-home-backup.json"; a.click();
-  toast("备份已导出，不含密钥");
+  await shareOrDownload("you-home-backup.json", JSON.stringify(data,null,2), "application/json");
 };
 function downloadFile(name, text, type){
   const a = document.createElement("a");
@@ -2734,14 +2847,10 @@ function openExportData(){
     settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(x=>({...x, token:"", headers:""}))}});
 }
-$("#exportMemJsonBtn").onclick = ()=>{
-  downloadFile("you-memory.json", JSON.stringify(openExportData().json, null, 2), "application/json");
-  toast("记忆 JSON 已导出，不含密钥与私藏");
-};
-$("#exportMemMdBtn").onclick = ()=>{
-  downloadFile("you-memory.md", openExportData().markdown, "text/markdown");
-  toast("记忆 Markdown 已导出");
-};
+$("#exportMemJsonBtn").onclick = ()=>
+  shareOrDownload("you-memory.json", JSON.stringify(openExportData().json, null, 2), "application/json");
+$("#exportMemMdBtn").onclick = ()=>
+  shareOrDownload("you-memory.md", openExportData().markdown, "text/markdown;charset=utf-8");
 $("#importBackup").onchange = async e=>{
   try{
     const data = JSON.parse(await e.target.files[0].text());
@@ -2778,7 +2887,7 @@ const _nj=$("#importNuojiji"); if(_nj) _nj.onchange = async e=>{
 };
 $("#clearBtn").onclick = async ()=>{
   if(!confirm("真的清空这台设备上的聊天、记忆和日记吗？清空前建议先导出备份。")) return;
-  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders"]) await dbClear(s); activity=[]; reminders=[];
+  for(const s of ["messages","memories","diary","chunks","dreamLogs","vault","ombreQueue","ombreLedger","ombreMirror","activity","reminders","contextLogs"]) await dbClear(s); activity=[]; reminders=[];
   ombreQueue=[]; ombreLedger=[]; ombreMirror=[]; renderOmbreStatus(); chunks=[]; dreamLogs=[]; persona={workingMemory:"",stance:"",imprint:"",updatedAt:0}; await savePersona();
   memState = {cursorTs:0,lastRun:0,lastNote:"",ingestCursorMsgId:"",ingestCursorTs:0,dreamCursorTs:0,recentInjected:[],lastDreamAt:0}; await saveMemState();
   await loadMemState(); await loadChunks();
@@ -3139,6 +3248,13 @@ function setupSettingsLayout(){
     <p class="hint">私藏内容加密封存，界面不显示正文，不进入备份。可整体删除，不可查看。本机存储无法保证绝对不可见，服务端保管密钥后方可实现。</p>
     <div class="row"><button class="btn danger" id="vaultClear">删除全部私藏</button></div>`;
   panelEls.data.appendChild(vault);
+  const ctxLog=document.createElement("div"); ctxLog.className="card";
+  ctxLog.innerHTML=`<h3 class="card-title">原始上下文</h3>
+    <p class="hint">最近 20 轮发给网关的请求体，钥匙已脱敏，仅存本机，不进云同步与备份。可分段查看注入块与对话历史，或导出发给 Muse 排查。</p>
+    <div class="row"><button class="btn soft" id="ctxInspectorBtn">查看原始上下文</button></div>`;
+  panelEls.data.appendChild(ctxLog);
+  const cib = ctxLog.querySelector("#ctxInspectorBtn");
+  if(cib) cib.onclick = openContextInspector;
   const about=document.createElement("div"); about.className="card";
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   about.innerHTML=`<h3 class="card-title">关于</h3>
