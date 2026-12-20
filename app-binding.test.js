@@ -60,9 +60,9 @@ ok("v50 上下文入序与锚点接线：historyForApi 排序副本、锚点进�
     "historyForApi 必须对 scope 副本排序");
   assert.ok(hist.includes("ChatCore.contextTimeAnchor(scope"),
     "时间锚点必须进背景首块");
-  assert.ok(src.includes('const APP_VERSION = "v52"'), "APP_VERSION 须为 v52");
+  assert.ok(src.includes('const APP_VERSION = "v53"'), "APP_VERSION 须为 v53");
   const sw = fs.readFileSync(__dirname + "/sw.js", "utf8");
-  assert.ok(sw.includes('const CACHE = "you-home-v52"'), "sw CACHE 须与 APP_VERSION 一致");
+  assert.ok(sw.includes('const CACHE = "you-home-v53"'), "sw CACHE 须与 APP_VERSION 一致");
 });
 
 console.log(`app-binding: ${passed} 组通过`);
@@ -140,8 +140,30 @@ ok("v52 背景瘦身接线：MCP去重共用、能力独立块、日记去重、
   assert.ok(src.includes("ActionCore.dedupeMcpServers(mcpCandidates())"));
   assert.ok(src.includes("ChatCore.dedupeDiaryFeed(diary, OC.textOverlap).slice(0,3)"));
   assert.ok(src.includes("MC.rankFacts("));
-  assert.ok(src.includes('const APP_VERSION = "v52"'));
+  assert.ok(src.includes('const APP_VERSION = "v53"'));
   const act = fs.readFileSync(__dirname + "/action-core.js", "utf8");
   assert.ok(act.includes("【能力清单】"));
 });
 console.log("app-binding v52 测试全过");
+
+ok("v53 连发待发接线：决策分发、outbox 隔离、整批只回一次", () => {
+  assert.ok(src.includes("ChatCore.composerDecision("), "发送走统一决策");
+  assert.ok(src.includes('decision === "flush") return flushOutbox()'), "空输入才整批发出");
+  assert.ok(src.includes('kvSet("outbox", outbox)'), "待发独立存 kv，不进 messages 表");
+  assert.ok(src.includes("moveOutboxToMessages(sent, remaining)"), "整批原子搬运");
+  const flushAt = src.indexOf("async function flushOutbox()");
+  const flushBody = src.slice(flushAt, flushAt + 1600);
+  assert.strictEqual((flushBody.match(/replyFromYou\(\)/g) || []).length, 1,
+    "整批只触发一次回复");
+  assert.ok(flushBody.includes("if(flushing || sending || !outbox.length) return;"),
+    "生成中/发出中防重复");
+  assert.ok(src.includes('id="sendBadge"') === false, "徽标在 index.html 不在 app.js");
+  assert.ok(src.includes("发送待发 "), "按钮文案含待发条数");
+});
+
+ok("v53 时间前缀修复接线：标注带 role、背景明令禁止、输出剥离", () => {
+  assert.ok(src.includes("m.ts, m.role)"), "historyForApi 按 role 决定是否标注");
+  assert.ok(src.includes("回复正文不要输出时间前缀"), "背景资料明令禁止模仿标注");
+  assert.ok((src.match(/stripLeadingTimestamp/g) || []).length >= 2,
+    "流式显示与最终正文都剥离");
+});

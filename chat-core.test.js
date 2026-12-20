@@ -757,4 +757,61 @@ ok("v52 历史不变：40轮原文逐字保留", () => {
   assert.strictEqual(plan.verbatim[79].text, msgs[89].text);
   assert.strictEqual(plan.summaryBlock, "");
 });
-console.log("chat-core v52 测试全过");
+ok("v53 连发决策：有内容只入队，空输入有待发才整批发出", () => {
+  assert.strictEqual(C.composerDecision({hasContent:true, pendingCount:0}), "queue");
+  assert.strictEqual(C.composerDecision({hasContent:true, pendingCount:3}), "queue");
+  assert.strictEqual(C.composerDecision({hasContent:false, pendingCount:3}), "flush");
+  assert.strictEqual(C.composerDecision({hasContent:false, pendingCount:0}), "noop");
+  // 生成中可入队攒下一轮，不可整批发出（防重复回复）
+  assert.strictEqual(C.composerDecision({hasContent:true, pendingCount:1, sending:true}), "queue");
+  assert.strictEqual(C.composerDecision({hasContent:false, pendingCount:1, sending:true}), "noop");
+  assert.strictEqual(C.composerDecision({hasContent:true, pendingCount:1, flushing:true}), "noop");
+  assert.strictEqual(C.composerDecision({hasContent:false, pendingCount:1, flushing:true}), "noop");
+});
+
+ok("v53 待发整批转正式消息：顺序、独立条目、入队时间保留", () => {
+  const items = [
+    {id:"a", text:"第一条", media:null, queuedAt:1000, seq:0, status:"flushing"},
+    {id:"b", text:"第二条", media:null, queuedAt:2000, seq:1, status:"flushing"},
+    {id:"c", text:"", media:{type:"image/jpeg", data:"x"}, queuedAt:3000, seq:2, status:"flushing"},
+  ];
+  const sent = C.outboxBatchToMessages(items, 100000, "batch1");
+  assert.deepStrictEqual(sent.map(m=>m.id), ["a","b","c"]);
+  assert.deepStrictEqual(sent.map(m=>m.text), ["第一条","第二条",""]);
+  assert.ok(sent[0].ts < sent[1].ts && sent[1].ts < sent[2].ts, "批内保序");
+  assert.strictEqual(sent[0].queuedAt, 1000);
+  assert.ok(sent.every(m=>m.batchId==="batch1" && !m.status && !m.seq));
+  assert.strictEqual(sent[2].media.type, "image/jpeg", "附件随条保留");
+});
+
+ok("v53 启动恢复：flushing 残留回滚待发，无效条目丢弃，顺序稳定", () => {
+  const raw = [
+    {id:"b", text:"二", queuedAt:2000, seq:1, status:"flushing", batchId:"x"},
+    {id:"a", text:"一", queuedAt:1000, seq:0, status:"pending"},
+    {id:"bad", text:"  ", queuedAt:500, seq:0},
+    null,
+  ];
+  const out = C.recoverOutbox(raw);
+  assert.deepStrictEqual(out.map(m=>m.id), ["a","b"]);
+  assert.ok(out.every(m=>m.status==="pending" && m.batchId===undefined));
+  assert.deepStrictEqual(C.recoverOutbox(null), []);
+});
+
+ok("v53 时间标注只给本人消息，对方历史不带可模仿前缀", () => {
+  const ts = new Date(2026, 11, 21, 3, 2).getTime();
+  assert.strictEqual(C.stampMessageContent("在吗", ts, "me"), "[2026-12-21 03:02] 在吗");
+  assert.strictEqual(C.stampMessageContent("我在。", ts, "you"), "我在。");
+  const parts = C.stampMessageContent([{type:"text", text:"好"}], ts, "you");
+  assert.strictEqual(parts[0].text, "好");
+});
+
+ok("v53 输出时间前缀窄剥离：只剥开头完整标注，不误删正文时间", () => {
+  assert.strictEqual(C.stripLeadingTimestamp("[2026-12-21 03:02] 我把截图看完了。"),
+    "我把截图看完了。");
+  assert.strictEqual(C.stripLeadingTimestamp("[2026-12-21 03:07]\n在意。"), "在意。");
+  assert.strictEqual(C.stripLeadingTimestamp("你 [2026-12-21 03:02] 说的那句我记得。"),
+    "你 [2026-12-21 03:02] 说的那句我记得。");
+  assert.strictEqual(C.stripLeadingTimestamp("[03:07] 这个不剥"), "[03:07] 这个不剥");
+  assert.strictEqual(C.stripLeadingTimestamp(""), "");
+});
+console.log("chat-core v53 测试全过");

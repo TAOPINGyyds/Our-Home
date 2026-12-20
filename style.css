@@ -1199,3 +1199,14 @@ button.activity-item:active .activity-bubble{ transform:scale(.985); }
 .mood-fail .act-badge{ color:var(--danger); }
 .mood-fail .act-kind{ color:var(--danger); border-color:color-mix(in srgb, var(--danger) 40%, transparent); }
 @media (prefers-reduced-motion:reduce){ .act-ava img,.activity-empty img{ animation:none; } }
+
+/* v53 连发待发：计数徽标与待发气泡标记，不只靠颜色区分 */
+.send-btn{ position:relative; }
+.send-badge{ position:absolute; top:-5px; right:-5px; min-width:18px; height:18px;
+  padding:0 5px; border-radius:9px; background:var(--ink-strong); color:var(--bg);
+  font-size:11px; line-height:18px; text-align:center;
+  font-variant-numeric:tabular-nums; pointer-events:none; }
+.send-badge.hidden{ display:none; }
+.pending-tag{ font-size:11px; color:var(--muted); border:1px solid var(--line);
+  border-radius:8px; padding:0 6px; line-height:16px; }
+.msg.pending .body{ opacity:.72; }

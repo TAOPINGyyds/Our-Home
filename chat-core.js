@@ -597,7 +597,10 @@ function fmtMsgStamp(ts){
   return "[" + d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate())
     + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + "]";
 }
-function stampMessageContent(content, ts){
+function stampMessageContent(content, ts, role){
+  // v53：只给本人消息加时间标注。对方历史带 [日期 时间] 前缀会被模型
+  // 模仿进回复正文（截图实证）；对方消息时间由背景资料的时间锚点交代。
+  if(role === "you") return content;
   const stamp = fmtMsgStamp(ts);
   if(!stamp) return content;
   if(typeof content === "string") return content ? stamp + " " + content : stamp;
@@ -609,6 +612,46 @@ function stampMessageContent(content, ts){
     return parts;
   }
   return content;
+}
+
+/* ---------- v53：连发待发（outbox）与时间前缀剥离 ----------
+   待发消息独立存放，不进 messages 表：上下文/记忆/同步等消费者
+   默认看不见，不靠逐个过滤。flush 时整批搬进 messages 算一轮。 */
+function composerDecision(opts){
+  const o = opts || {};
+  if(o.flushing) return "noop";
+  if(o.hasContent) return "queue";
+  if(Number(o.pendingCount) > 0) return o.sending ? "noop" : "flush";
+  return "noop";
+}
+/* 启动恢复：flushing 是上次 flush 中途被杀后台的残留，回复请求
+   尚未发出（发出前整批已搬进 messages），安全回滚为 pending；
+   不自动重发。无效条目丢弃，顺序按 queuedAt+seq 稳定。 */
+function recoverOutbox(items){
+  const list = (Array.isArray(items) ? items : [])
+    .filter(m => m && m.id && (String(m.text || "").trim() || m.media))
+    .map(m => ({...m, role:"me", status:"pending", batchId:undefined,
+      queuedAt: Number(m.queuedAt) || Number(m.ts) || 0,
+      seq: Number(m.seq) || 0}));
+  return list.sort((a,b) => (a.queuedAt - b.queuedAt) || (a.seq - b.seq));
+}
+/* 整批转正式消息：ts 以发出时刻为基、批内毫秒递增保序；
+   queuedAt 保留入队时刻供消息信息查看；batchId 标识同一轮。 */
+function outboxBatchToMessages(items, baseTs, batchId){
+  const base = Number(baseTs) || Date.now();
+  return (items || []).map((m, i) => {
+    const {status, seq, ...rest} = m;
+    return {...rest, role:"me", ts: base + i,
+      queuedAt: Number(m.queuedAt) || Number(m.ts) || base,
+      batchId: batchId || m.batchId || ""};
+  });
+}
+/* 模型输出开头的时间戳前缀窄剥离：只剥正文最开头一个
+   [YYYY-MM-DD HH:MM] 标注（模仿历史格式的产物），正文中间
+   正常提到的时间不动；无日期的 [HH:MM] 不剥。 */
+function stripLeadingTimestamp(text){
+  return String(text || "").replace(
+    /^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\][ \t]*\n?/, "");
 }
 
 /* ---------- v47：过时挂念过滤 ----------
@@ -892,7 +935,8 @@ const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyA
   sortContextMessages, contextTimeAnchor, contextWindowMeta,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
   CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
-  fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText, dedupeDiaryFeed,
+  fmtMsgStamp, stampMessageContent, composerDecision, recoverOutbox,
+  outboxBatchToMessages, stripLeadingTimestamp, filterStaleConcerns, annotateStaleText, dedupeDiaryFeed,
   INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload,
   inspectorKindLabel, inspectorToMarkdown, estimateTokens,
   EXPORT_LIMITS, exportByteLength, splitExportText,

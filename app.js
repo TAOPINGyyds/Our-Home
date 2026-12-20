@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v52"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v53"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -386,6 +386,19 @@ document.addEventListener("contextmenu", e=>{
 
 /* ---------- 聊天 ---------- */
 let messages = [], pendingAttach = [], sending = false;
+/* v53 连发待发：outbox 独立存 kv，不进 messages 表，上下文/记忆/
+   云同步默认看不见；flush 时整批原子搬进 messages 算一轮。 */
+let outbox = [], flushing = false;
+const pendingCount = () => outbox.length;
+async function saveOutbox(){ await kvSet("outbox", outbox); }
+async function loadOutbox(){
+  if(flushing) return;
+  try{
+    const raw = await kvGet("outbox", []);
+    outbox = ChatCore.recoverOutbox(raw);
+    if(JSON.stringify(raw) !== JSON.stringify(outbox)) await saveOutbox();
+  }catch(_){ outbox = outbox || []; }
+}
 async function loadMessages(){
   let rows;
   try{ rows = await dbAll("messages"); }
@@ -412,7 +425,8 @@ async function loadMessages(){
       text:"七道，我在。"};
     messages=[hello]; try{ await dbPut("messages", hello); }catch(_){}
   }
-  renderMessages();
+  await loadOutbox();
+  renderMessages(); syncComposer();
 }
 const OMBRE_RECALL_NOTE = "Ombre 的长期记忆由网关每轮自动带进来，这里只补原文碎片，两边不重复。";
 function ombreDiagHTML(m){
@@ -553,13 +567,14 @@ function versionSwitcherHTML(m){
 let seenMsgIds = null;
 function renderMessages(){
   const box = $("#msgList");
-  const fresh = seenMsgIds ? new Set(messages.filter(m=>!seenMsgIds.has(m.id)).map(m=>m.id)) : new Set();
-  seenMsgIds = new Set(messages.map(m=>m.id));
-  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + messages.map(m=> m.role==="system" ? systemLineHTML(m) : `
-    <div class="msg ${m.role==="me"?"me":"you"}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
+  const display = [...messages, ...outbox.map(m=>({...m, pending:true, ts:m.queuedAt||m.ts}))];
+  const fresh = seenMsgIds ? new Set(display.filter(m=>!seenMsgIds.has(m.id)).map(m=>m.id)) : new Set();
+  seenMsgIds = new Set(display.map(m=>m.id));
+  box.innerHTML = `<div class="dayline">— 我 们 的 家 —</div>` + display.map(m=> m.role==="system" ? systemLineHTML(m) : `
+    <div class="msg ${m.role==="me"?"me":"you"}${m.pending?" pending":""}${fresh.has(m.id)?" fresh":""}" data-id="${m.id}">
       <button class="avatar serif tap" data-who="${m.role==="me"?"me":"you"}" aria-label="${m.role==="me"?"你的样子设置":"幽的资料卡"}">${avatarHTML(m.role==="me"?"me":"you")}</button>
       <div class="msg-main">
-      <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time></div>
+      <div class="meta"><button class="who-name tap" data-who="${m.role==="me"?"me":"you"}">${esc(m.role==="me"?(S.nameMe||"七道"):(S.nameYou||"幽"))}</button><time class="time-meta">${fmtTime(m.ts)}</time>${m.pending?`<span class="pending-tag">待发</span>`:""}</div>
       ${thinkingHTML(m)}
       ${bodyHTML(m)}${linkReadsHTML(m)}${outputFilesHTML(m)}
       ${m.interrupted ? foldHTML("回复中断 · 已生成部分保留，可点重说", "", "fold-interrupted") : ""}
@@ -572,7 +587,9 @@ function renderMessages(){
         ${m.role==="you"
           ? `<button data-act="tts"><svg class="ic"><use href="#i-speaker"/></svg>朗读</button>
              <button data-act="regen"><svg class="ic"><use href="#i-refresh"/></svg>重说</button>`
-          : `<button data-act="edit"><svg class="ic"><use href="#i-pen"/></svg>编辑重发</button>`}
+          : m.pending
+            ? `<button data-act="edit"><svg class="ic"><use href="#i-pen"/></svg>编辑</button>`
+            : `<button data-act="edit"><svg class="ic"><use href="#i-pen"/></svg>编辑重发</button>`}
         <button data-act="copy">复制</button>
         <button data-act="del"><svg class="ic"><use href="#i-trash"/></svg>删除</button>
       </div>
@@ -597,7 +614,7 @@ function renderMessages(){
 /* 点按气泡或长按消息，出操作菜单 */
 function bindMsgMenus(box){
   box.querySelectorAll(".msg").forEach(el => {
-    const m = messages.find(x => x.id === el.dataset.id);
+    const m = messages.find(x => x.id === el.dataset.id) || outbox.find(x => x.id === el.dataset.id);
     if(!m) return;
     let timer = null, longPressed = false;
     el.addEventListener("pointerdown", e => {
@@ -622,6 +639,7 @@ function bindMsgMenus(box){
 }
 function openMsgMenu(m){
   const isYou = m.role === "you";
+  const isPending = outbox.some(x => x.id === m.id);
   const verInfo = isYou && m.versions && m.versions.length > 1
     ? `<p class="hint">这是第 ${(m.verIdx||0)+1} 版，一共 ${m.versions.length} 版，气泡下面能左右切换。</p>` : "";
   showModal(`<h3>${isYou ? esc(S.nameYou||"幽") + "的话" : "你的话"}</h3>${verInfo}
@@ -629,6 +647,7 @@ function openMsgMenu(m){
       <button class="btn soft" data-menu="copy">复制</button>
       ${isYou ? `<button class="btn soft" data-menu="tts">朗读</button>
                  <button class="btn soft" data-menu="regen">重说一版</button>`
+              : isPending ? `<button class="btn soft" data-menu="edit">编辑待发</button>`
               : `<button class="btn soft" data-menu="edit-save">仅修改保存（不重发）</button>
                  <button class="btn soft" data-menu="edit">编辑重发</button>`}
       <button class="btn soft" data-menu="info">消息信息</button>
@@ -651,7 +670,7 @@ async function supersedeChunksForMessages(ids, reason){
   return n;
 }
 async function msgAction(btn){
-  const id = btn.closest(".msg").dataset.id, m = messages.find(x=>x.id===id);
+  const id = btn.closest(".msg").dataset.id, m = messages.find(x=>x.id===id) || outbox.find(x=>x.id===id);
   if(m) await doMsgAction(btn.dataset.act, m);
 }
 async function doMsgAction(act, m){
@@ -667,6 +686,12 @@ async function doMsgAction(act, m){
     return;
   }
   if(act === "del"){
+    if(outbox.some(x => x.id === m.id)){
+      if(flushing) return;
+      outbox = outbox.filter(x => x.id !== m.id);
+      await saveOutbox(); renderMessages(); syncComposer();
+      return;
+    }
     if(sending) return;
     messages = messages.filter(x => x.id !== m.id);
     await dbDel("messages", m.id);
@@ -676,6 +701,11 @@ async function doMsgAction(act, m){
   }
   if(act === "info") return showMsgInfo(m);
   if(act === "edit" || act === "edit-save"){
+    if(outbox.some(x => x.id === m.id)){
+      if(flushing) return;
+      openMsgEditor(m, "outbox");
+      return;
+    }
     if(sending) return;
     openMsgEditor(m, act === "edit-save" ? "save" : "resend");
     return;
@@ -693,14 +723,16 @@ function openMsgEditor(m, mode){
 function openMsgEditorInner(m, mode){
   const idx = messages.indexOf(m);
   const after = messages.length - idx - 1;
-  showModal(`<h3>${mode==="save"?"仅修改保存":"编辑重发"}</h3>
+  showModal(`<h3>${mode==="save"?"仅修改保存":mode==="outbox"?"编辑待发":"编辑重发"}</h3>
     <p class="hint">${mode==="save"
       ? "只改你这条的文字，不重新发给"+esc(S.nameYou||"幽")+"。后面的对话保留，之后聊天的上下文用改好的版本。"
+      : mode==="outbox"
+      ? "这条尚未发出。改好后仍留在待发队列，不会立即发送。"
       : "改好后重新发送"+(after>0?"，后面的 "+after+" 条对话会作废清掉":"")+"。"}</p>
     <label class="field"><span>你的话</span>
       <textarea id="editText" rows="6">${esc(m.text||"")}</textarea></label>
     <div class="row">
-      <button class="btn primary" id="editConfirm">${mode==="save"?"保存修改":"改好重发"}</button>
+      <button class="btn primary" id="editConfirm">${mode==="resend"?"改好重发":"保存修改"}</button>
       <button class="btn soft" id="editCancel">取消</button>
     </div>`);
   const ta = $("#editText");
@@ -710,8 +742,14 @@ function openMsgEditorInner(m, mode){
   $("#editCancel").onclick = closeModal;
   $("#editConfirm").onclick = async ()=>{
     const text = ta.value.trim();
-    if(!text){ toast("内容为空"); return; }
+    if(!text && !(mode === "outbox" && m.media)){ toast("内容为空"); return; }
     closeModal();
+    if(mode === "outbox"){
+      const item = outbox.find(x => x.id === m.id);
+      if(item){ item.text = text; await saveOutbox(); renderMessages(); syncComposer(); }
+      toast("已保存，仍为待发");
+      return;
+    }
     if(mode === "save"){
       const old = m.text;
       m.text = text; m.editedAt = Date.now();
@@ -748,6 +786,8 @@ function showMsgInfo(m){
       <div><span>缓存读取</span><strong>${fmt(u&&u.cacheRead)}</strong></div>
       <div><span>缓存写入</span><strong>${fmt(u&&u.cacheWrite)}</strong></div>`
       : `<div><span>字数</span><strong>${(m.text||"").length}</strong></div>
+      ${outbox.some(x=>x.id===m.id)?`<div><span>状态</span><strong>待发，尚未发出</strong></div>`:""}
+      ${m.queuedAt && m.queuedAt!==m.ts?`<div><span>入队时间</span><strong>${new Date(m.queuedAt).toLocaleString("zh-CN",{hour12:false})}</strong></div>`:""}
       ${m.editedAt?`<div><span>改过</span><strong>${fmtTime(m.editedAt)}</strong></div>`:""}`}
     </div>
     ${isYou && !u ? `<p class="hint">这条没有 token 数据：网关没返回用量，或是连上网关之前发的。不编数。</p>` : ""}
@@ -871,10 +911,20 @@ function renderAttachPreview(){
 function syncComposer(){
   const box = $("#inputBox"), btn = $("#sendBtn");
   if(!box || !btn) return;
-  const has = box.value.trim().length > 0 || pendingAttach.length > 0;
-  btn.classList.toggle("ready", has && !sending);
-  btn.disabled = sending;
-  btn.setAttribute("aria-disabled", has ? "false" : "true");
+  const hasContent = box.value.trim().length > 0 || pendingAttach.length > 0;
+  const decision = ChatCore.composerDecision(
+    {hasContent, pendingCount: pendingCount(), sending, flushing});
+  btn.classList.toggle("ready", decision !== "noop");
+  btn.disabled = decision === "noop";
+  btn.setAttribute("aria-disabled", decision === "noop" ? "true" : "false");
+  const label = decision === "flush" ? "发送待发 " + pendingCount() + " 条"
+    : decision === "queue" ? "加入待发" : "发送";
+  btn.setAttribute("aria-label", label); btn.title = label;
+  const badge = $("#sendBadge");
+  if(badge){
+    badge.textContent = pendingCount() ? String(pendingCount()) : "";
+    badge.classList.toggle("hidden", !pendingCount());
+  }
 }
 function autoGrowInput(){
   const box = $("#inputBox"); if(!box) return;
@@ -914,20 +964,76 @@ $("#inputBox").addEventListener("input", e=>{
 });
 async function submitInput(){
   const text = $("#inputBox").value.trim();
-  if((!text && !pendingAttach.length) || sending) return;
-  $("#inputBox").value=""; autoGrowInput(); try{ localStorage.removeItem("you-home-draft"); }catch(_){}
+  const hasContent = !!text || pendingAttach.length > 0;
+  const decision = ChatCore.composerDecision(
+    {hasContent, pendingCount: pendingCount(), sending, flushing});
+  if(decision === "noop") return;
+  if(decision === "flush") return flushOutbox();
+  // queue：先落盘成功再清输入，落盘失败内容不丢
   const media = pendingAttach.length === 1 ? pendingAttach[0]
     : pendingAttach.length ? [...pendingAttach] : null;
-  pendingAttach = []; renderAttachPreview(); syncComposer();
-  await sendUser(text, media);
+  const item = {id:uid(), role:"me", text, media,
+    queuedAt:Date.now(), seq:outbox.length, status:"pending"};
+  outbox.push(item);
+  try{ await saveOutbox(); }
+  catch(_){ outbox = outbox.filter(x=>x.id!==item.id);
+    toast("待发保存失败，内容仍在输入框"); return; }
+  $("#inputBox").value=""; autoGrowInput();
+  try{ localStorage.removeItem("you-home-draft"); }catch(_){}
+  pendingAttach = []; renderAttachPreview();
+  buzz(); renderMessages(); scrollChat(true); syncComposer();
+}
+/* 整批发出：标记 flushing 落盘 → 逐条补链接读取 → 单事务原子搬进
+   messages → 幽只回复一次。失败回滚为待发，不重复入队。 */
+async function flushOutbox(){
+  if(flushing || sending || !outbox.length) return;
+  flushing = true; syncComposer();
+  const batchId = uid();
+  const batch = [...outbox];
+  batch.forEach(m=>{ m.status = "flushing"; m.batchId = batchId; });
+  try{
+    await saveOutbox(); renderMessages();
+    if(S.linkRead !== false)
+      for(const m of batch)
+        if(ChatCore.extractUrls(m.text, 1).length){
+          try{ await fetchLinkReads(m, saveOutbox); }catch(_){}
+        }
+    const sent = ChatCore.outboxBatchToMessages(batch, Date.now(), batchId);
+    const remaining = outbox.filter(m=>!batch.some(b=>b.id===m.id));
+    await moveOutboxToMessages(sent, remaining);
+    outbox = remaining;
+    messages.push(...sent);
+    flushing = false;
+    buzz(); renderMessages(); scrollChat(true); syncComposer();
+    await replyFromYou();
+  }catch(err){
+    batch.forEach(m=>{ m.status = "pending"; m.batchId = undefined; });
+    try{ await saveOutbox(); }catch(_){}
+    flushing = false; renderMessages(); syncComposer();
+    toast("发送失败，待发消息已保留：" + friendlyError(err));
+  }
+}
+/* 单事务：正式消息写入 + outbox 剩余队列回写，整批成功或整批回滚 */
+function moveOutboxToMessages(sent, remaining){
+  return new Promise((res, rej)=>{
+    let t;
+    try{ t = db.transaction(["messages","kv"], "readwrite"); }
+    catch(e){ rej(e); return; }
+    const ms = t.objectStore("messages");
+    for(const m of sent) ms.put(m);
+    t.objectStore("kv").put({k:"outbox", v:remaining});
+    t.oncomplete = ()=>res();
+    t.onerror = ()=>rej(t.error || new Error("发送落盘失败"));
+    t.onabort = ()=>rej(t.error || new Error("发送落盘中止"));
+  });
 }
 /* 链接读取：本轮新消息含链接时经小后端抓取正文，存入消息 linkReads 后注入请求。
    历史消息不重复抓取；正文不进 m.text，记忆碎片只记原文。失败如实标注，幽不会瞎猜。 */
-async function fetchLinkReads(m){
+async function fetchLinkReads(m, persist){
   const urls = ChatCore.extractUrls(m.text, 2);
   if(!urls.length) return;
   m.linkReads = urls.map(url=>({url, status:"pending"}));
-  await dbPut("messages", m); renderMessages(); scrollChat(true);
+  await (persist ? persist() : dbPut("messages", m)); renderMessages(); scrollChat(true);
   await Promise.all(m.linkReads.map(async r=>{
     try{
       const ctl = new AbortController();
@@ -948,7 +1054,7 @@ async function fetchLinkReads(m){
       r.error = e && e.name === "AbortError" ? "读取超时" : "无法连接读取服务";
     }
   }));
-  await dbPut("messages", m); renderMessages(); scrollChat(true);
+  await (persist ? persist() : dbPut("messages", m)); renderMessages(); scrollChat(true);
   const okN = m.linkReads.filter(r=>r.status==="ok").length;
   logActivity("system","链接读取",
     okN ? "已读取 " + okN + " 个链接正文并随消息发送。" : "链接读取失败，已如实告知幽未读到内容。").catch(()=>{});
@@ -985,7 +1091,7 @@ function historyForApi(recall, beforeIdx, format){
     role: m.role==="you" ? "assistant" : "user",
     content: ChatCore.stampMessageContent(ChatCore.isToolResult(m)
       ? ChatCore.toolResultForApi(m, i===lastToolIdx)
-      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}), m.ts) }))
+      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}), m.ts, m.role) }))
     .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
   // 过时挂念先算出来：旧待办被更新的否定记录覆盖时不再供稿，
@@ -995,7 +1101,7 @@ function historyForApi(recall, beforeIdx, format){
   const staleBodies = concernPlan.stale.map(x=>x.todo.body);
   const personaDate = persona.updatedAt ? "（资料更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
   const anchor = ChatCore.contextTimeAnchor(scope, S.nameMe||"七道", S.nameYou||"幽");
-  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。" + (anchor ? anchor : "") + "以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。每条对话前的 [日期 时间] 是原始发送时间，判断「今天/昨天/刚才」以标注为准；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
+  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。" + (anchor ? anchor : "") + "以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。本人消息前的 [日期 时间] 是原始发送时间的元数据标注，不是正文，判断「今天/昨天/刚才」以标注为准；你的回复正文不要输出时间前缀，不要模仿这个标注格式；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
   if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
@@ -1097,7 +1203,7 @@ async function replyFromYou(opts){
   if(bodyEl()) bodyEl().innerHTML = '<span class="typing">幽在想…</span>';
   let failed = false;
   try{
-    const onText = t => { const shown = ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text;
+    const onText = t => { const shown = ChatCore.stripLeadingTimestamp(ChatCore.extractThinkTags(ActionCore.stripForDisplay(stripPrivateForDisplay(t))).text);
       if(bodyEl()) bodyEl().textContent = shown; scrollChat();
       // 流式部分定期落盘：被系统杀后台也不丢已生成内容
       if(target) draft.partialText = shown; else draft.text = shown;
@@ -1107,7 +1213,7 @@ async function replyFromYou(opts){
                               : await demoReply(onText, beforeIdx);
     const fullRaw = typeof result === "string" ? result : result.text;
     const thinkSplit = ChatCore.extractThinkTags(fullRaw || "");
-    const full = thinkSplit.text;
+    const full = ChatCore.stripLeadingTimestamp(thinkSplit.text);
     draft.thinking = [result && result.thinking, thinkSplit.thinking].filter(Boolean).join("\n\n") || undefined;
     draft.usage = (result && result.usage) || null;
     draft.elapsedMs = (result && result.elapsedMs) || null;
@@ -3322,7 +3428,7 @@ async function openContextInspector(){
 /* ---------- 备份 ---------- */
 $("#exportBtn").onclick = async ()=>{
   const data = {app:"you-home", version:1, exportedAt:new Date().toISOString(),
-    messages, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
+    messages, outbox, memories, diary, chunks, dreamLogs, persona, memState, activity, reminders,
     ombreLedger, ombreMirror, ombreQueue,
     settings:{...S, gatewayKey:"", ttsKey:"", videoKey:"", embedKey:"", ombreToken:"", ombreHeaders:"", modelProfiles:ProfileCore.stripProfileKeys(S.modelProfiles),
               mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
@@ -3342,6 +3448,12 @@ $("#importBackup").onchange = async e=>{
   try{
     const data = JSON.parse(await e.target.files[0].text());
     for(const m of data.messages||[]) await dbPut("messages", m);
+    if(Array.isArray(data.outbox)){
+      const known = new Set(outbox.map(m=>m.id));
+      outbox = ChatCore.recoverOutbox([...outbox,
+        ...data.outbox.filter(m=>m && !known.has(m.id))]);
+      await saveOutbox();
+    }
     for(const m of data.memories||[]) await dbPut("memories", m);
     for(const d of data.diary||[]) await dbPut("diary", d);
     for(const c of data.chunks||[]) await dbPut("chunks", c);
