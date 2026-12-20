@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v49"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v50"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -395,7 +395,7 @@ async function loadMessages(){
       <div class="row" style="justify-content:center"><button class="btn soft" onclick="location.reload()">重新打开</button></div>`;
     throw e;
   }
-  messages = (rows||[]).filter(m=>m && m.id).sort((a,b)=>(a.ts||0)-(b.ts||0));
+  messages = ChatCore.sortContextMessages((rows||[]).filter(m=>m && m.id));
   // 上次被系统杀后台时未完成的回复：标中断、保留已生成部分，可点「重说」
   if(window.KeepAliveCore && KeepAliveCore.markInterrupted(messages)){
     for(const m of messages) if(m.interrupted) dbPut("messages", m).catch(()=>{});
@@ -947,13 +947,19 @@ async function sendUser(text, media){
   }
   await replyFromYou();
 }
+let lastContextMeta = null;
 function historyForApi(recall, beforeIdx, format){
-  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+  // 入序归一化：副本排序保 payload 末尾是最近原文，不改全局数组，
+  // beforeIdx 切片集合不变（重说语义不变）。
+  const scope = ChatCore.sortContextMessages(beforeIdx == null ? messages : messages.slice(0, beforeIdx));
   // 上下文深度按轮取（记忆设置可调，默认 40 轮）；最近 10 轮永远原文带入。
   // 「深度内原文必读」开启时深度内全部原文；关闭时更早部分有摘要覆盖才以摘要替代。
   const summaries = memories.filter(m=>memKind(m)==="summary");
   const plan = ChatCore.planContext(scope, S.contextDepth, S.contextMustRead!==false, summaries);
   const recent = plan.verbatim;
+  lastContextMeta = {...ChatCore.contextWindowMeta(recent),
+    contextDepth: ChatCore.normalizeContextDepth(S.contextDepth),
+    contextMustRead: S.contextMustRead!==false, format: format || "openai"};
   let lastImgIdx = -1, lastFileIdx = -1, lastLinkIdx = -1, lastToolIdx = -1;
   recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i;
     if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i;
@@ -972,22 +978,24 @@ function historyForApi(recall, beforeIdx, format){
   const allTodos = memories.filter(m=>memKind(m)==="todo" && !m.done);
   const concernPlan = ChatCore.filterStaleConcerns(allTodos);
   const staleBodies = concernPlan.stale.map(x=>x.todo.body);
-  const personaDate = persona.updatedAt ? "（更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
-  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。每条对话前的 [日期 时间] 是原始发送时间，判断「今天/昨天/刚才」以标注为准；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
+  const personaDate = persona.updatedAt ? "（资料更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
+  const anchor = ChatCore.contextTimeAnchor(scope, S.nameMe||"七道", S.nameYou||"幽");
+  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。" + (anchor ? anchor : "") + "以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。每条对话前的 [日期 时间] 是原始发送时间，判断「今天/昨天/刚才」以标注为准；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
-  if(persona.stance) blocks.push("【你现在的态度】" + personaDate + "\n" + persona.stance);
-  if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】" + personaDate + "\n" + persona.imprint);
+  if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
+  if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
   const facts = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial), 20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(plan.summaryBlock) blocks.push(plan.summaryBlock);
   // 版块供稿：勾选的版块近况才带给幽（记忆设置可逐项开关、限份数与总字数）。
   // 优先级：记忆召回 → 挂念与提醒 → 日记 → 成长轨迹 → 动向。
   const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
-  const recentGrowth = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="growth" && m.subtype!=="chapter"), 5).map(m=>"· "+m.body).join("\n");
-  const todos = concernPlan.kept.slice(0,5).map(m=>"· "+m.body).join("\n");
+  const stampOf = ts => ChatCore.fmtMsgStamp(ts) ? ChatCore.fmtMsgStamp(ts) + " " : "";
+  const recentGrowth = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="growth" && m.subtype!=="chapter"), 5).map(m=>"· "+stampOf(m.ts)+m.body).join("\n");
+  const todos = concernPlan.kept.slice(0,5).map(m=>"· "+stampOf(m.ts)+m.body).join("\n");
   const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
   const concerns = [todos ? "【你的挂念】\n"+todos : "", pendingRem ? "【待触发的提醒】\n"+pendingRem : ""].filter(Boolean).join("\n");
-  const recentAct = activity.slice(0,5).map(e=>"· "+e.title).join("\n");
+  const recentAct = activity.slice(0,5).map(e=>"· "+stampOf(e.ts)+e.title).join("\n");
   const feedBlocks = [
     {key:"recall", text:(recall && recall.injection) || ""},
     {key:"concerns", text:concerns},
@@ -1040,9 +1048,8 @@ async function describeLatestImage(beforeIdx){
     payload = {model:cfg.model||"default",
       messages:[{role:"user", content:ChatCore.buildMessageContent({text:prompt, media:m.media}, "openai", {includeImages:true})}]};
   }
-  // 原始上下文记录：只存脱敏后的请求体到本机，最近 20 轮，
-  // 不进云同步、不进备份；记录失败不影响聊天。
-  recordContextLog(payload, beforeIdx).catch(()=>{});
+  // 图片理解请求不进原始上下文查看器：查看器只记正常聊天请求，
+  // 免得图片理解 payload 冒充聊天记录抓错现行（v50 修）。
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("图片理解返回 " + resp.status);
   const j = await resp.json();
@@ -1080,7 +1087,8 @@ async function replyFromYou(opts){
       // 流式部分定期落盘：被系统杀后台也不丢已生成内容
       if(target) draft.partialText = shown; else draft.text = shown;
       draft.interrupted = false; scheduleStreamingSave(); };
-    const result = resolveUse("chat").url ? await streamFromGateway(recall, onText, beforeIdx)
+    const result = resolveUse("chat").url ? await streamFromGateway(recall, onText, beforeIdx,
+                              target ? "reroll" : toolDepth ? "tool" : "chat")
                               : await demoReply(onText, beforeIdx);
     const fullRaw = typeof result === "string" ? result : result.text;
     const thinkSplit = ChatCore.extractThinkTags(fullRaw || "");
@@ -1240,7 +1248,7 @@ async function demoReply(onText, beforeIdx){
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 
 /* 流式连接现有网关（只连不动） */
-async function streamFromGateway(recalled, onText, beforeIdx){
+async function streamFromGateway(recalled, onText, beforeIdx, kind){
   const cfg = resolveUse("chat");
   const base = cfg.url.replace(/\/+$/,"").replace(/\/v1$/,"");
   const isAnthropic = cfg.format === "anthropic";
@@ -1257,6 +1265,9 @@ async function streamFromGateway(recalled, onText, beforeIdx){
     payload = {model:cfg.model||"default", stream:true, stream_options:{include_usage:true},
       messages:historyForApi(recalled, beforeIdx, "openai")};
   }
+  // 原始上下文：payload 建好、fetch 前同步快照记录（脱敏、仅本机），
+  // 落盘串行不阻塞发送；请求失败也留记录，app 被杀在落盘前仍可能丢。
+  recordContextLog(payload, beforeIdx, kind || "chat").catch(()=>{});
   const resp = await fetch(url, {method:"POST", headers, body:JSON.stringify(payload)});
   if(!resp.ok) throw new Error("网关返回 " + resp.status + "：" + (await resp.text()).slice(0,200));
   const reader = resp.body.getReader(), dec = new TextDecoder();
@@ -1545,7 +1556,7 @@ return remove.length;
 let queryVecCache = new Map();
 async function recallMemories(beforeIdx){
 const now = Date.now();
-const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+const scope = ChatCore.sortContextMessages(beforeIdx == null ? messages : messages.slice(0, beforeIdx));
 const recent = scope.filter(m=>m.text).slice(-4);
 const lastUser = [...scope].reverse().find(m=>m.role==="me" && m.text);
 const diag = {mode: embedConfigured()? "向量+BM25": "BM25（向量模式未启用）",
@@ -2754,19 +2765,31 @@ const _vcb=$("#videoCallBtn"); if(_vcb) _vcb.onclick = () => showModal(`<h3>视�
   <p class="full">现在能用的：聊天里点「＋」发视频，幽能看到你发的视频文件；视频生成接口的配置位置在设置里留好了。</p>`);
 
 /* ---------- 原始上下文查看器 ----------
-   每轮把发给网关的请求体（脱敏后）存本机 IndexedDB，最近 20 轮。
-   只看前端发出层；网关加工层不在此列。不进云同步、不进备份导出。 */
-async function recordContextLog(payload, beforeIdx){
-  if(!dbOk) return;
-  const scope = beforeIdx == null ? messages : messages.slice(0, beforeIdx);
+   每条正常聊天请求把发给网关的请求体（脱敏后）存本机 IndexedDB，
+   最近 20 条请求。只看前端发出层；网关加工层不在此列。
+   不进云同步、不进备份导出。演示回复与图片理解请求不记录。 */
+let contextLogSeq = 0;
+let contextLogChain = Promise.resolve();
+function recordContextLog(payload, beforeIdx, kind){
+  // 同步快照：脱敏、元数据、序号在调用时算完（fetch 前），
+  // 持久化走 promise 链串行，防工具续轮/重说连发时 trim 交错误删新记录。
+  const scope = ChatCore.sortContextMessages(beforeIdx == null ? messages : messages.slice(0, beforeIdx));
   const lastUser = [...scope].reverse().find(m=>m.role==="me" && m.text);
-  const rec = {id: uid(), ts: Date.now(), timeLabel: ChatCore.fmtMsgStamp(Date.now()),
+  const now = Date.now();
+  const rec = {id: uid(), ts: now, seq: ++contextLogSeq, kind: kind || "chat",
+    timeLabel: ChatCore.fmtMsgStamp(now),
     model: (payload && payload.model) || "",
     userPreview: lastUser ? String(lastUser.text).slice(0, 60) : "",
+    meta: lastContextMeta ? {...lastContextMeta} : null,
     payload: ChatCore.redactPayload(payload)};
-  await dbPut("contextLogs", rec);
-  const all = (await dbAll("contextLogs")).sort((a,b)=>b.ts-a.ts);
-  for(const old of all.slice(ChatCore.INSPECTOR_KEEP)) await dbDel("contextLogs", old.id);
+  if(!dbOk) return Promise.resolve();
+  contextLogChain = contextLogChain.then(async ()=>{
+    await dbPut("contextLogs", rec);
+    const all = (await dbAll("contextLogs"))
+      .sort((a,b)=>(b.ts-a.ts) || ((b.seq||0)-(a.seq||0)));
+    for(const old of all.slice(ChatCore.INSPECTOR_KEEP)) await dbDel("contextLogs", old.id);
+  }).catch(()=>{});
+  return contextLogChain;
 }
 /* 导出：优先系统分享（APK 里下载常失败），失败回退下载，再失败明说 */
 async function shareOrDownload(name, text, type){
@@ -2804,21 +2827,35 @@ async function copyText(text, okMsg){
   }
 }
 async function openContextInspector(){
+  try{ await Promise.race([contextLogChain, sleep(1500)]); }catch(_){}
   let logs = [];
-  try{ logs = (await dbAll("contextLogs")).sort((a,b)=>b.ts-a.ts); }catch(_){}
+  try{ logs = (await dbAll("contextLogs"))
+    .sort((a,b)=>(b.ts-a.ts) || ((b.seq||0)-(a.seq||0))); }catch(_){}
+  // 存量旧记录可能含未脱敏的裸 base64：读出后统一再脱敏再渲染/复制/导出，
+  // 不删存量数据。
+  for(const r of logs) r.payload = ChatCore.redactPayload(r.payload);
   if(!logs.length){
-    showModal(`<h3>原始上下文</h3><p class="hint">暂无记录。发送一轮对话后，这里会留下最近 20 轮发给网关的请求体（钥匙已脱敏，仅存本机）。</p>`);
+    showModal(`<h3>原始上下文</h3><p class="hint">暂无记录。更新后发送一轮对话，这里会留下最近 20 条发给网关的聊天请求体（钥匙已脱敏，仅存本机）。演示模式与图片理解请求不记录。</p>`);
     return;
   }
   showModal(`<h3>原始上下文</h3>
-    <p class="hint">每轮发给网关的请求体，钥匙已脱敏，仅存本机，不进云同步与备份。网关收到后另行注入的内容不在此列。</p>
+    <p class="hint">最近 20 条发给网关的聊天请求体，钥匙已脱敏，仅存本机，不进云同步与备份。网关收到后另行注入的内容不在此列。导出含完整对话与记忆原文，请勿随意分享。</p>
     <div class="queue-list">${logs.map((r,i)=>{
       const sum = ChatCore.summarizePayload(r.payload);
-      return `<div class="item"><h4>${esc(r.timeLabel || fmtTime(r.ts))} · ${esc(r.model || "未记录模型")}</h4>
+      const meta = r.meta || {};
+      const firstStamp = meta.windowFirstTs ? ChatCore.fmtMsgStamp(meta.windowFirstTs)
+        : sum.firstHistoryStamp ? sum.firstHistoryStamp + "（推算）" : "";
+      const lastStamp = meta.windowLastTs ? ChatCore.fmtMsgStamp(meta.windowLastTs)
+        : sum.lastHistoryStamp ? sum.lastHistoryStamp + "（推算）" : "";
+      return `<div class="item"><h4>${esc(r.timeLabel || fmtTime(r.ts))} · ${esc(ChatCore.inspectorKindLabel(r, sum))} · ${esc(r.model || "未记录模型")}</h4>
         <p>${esc(r.userPreview || "（无文字消息）")}</p>
         <div class="tags"><span class="tag-chip">总 ${sum.totalChars} 字</span>
         <span class="tag-chip">注入 ${sum.bgChars} 字</span>
         <span class="tag-chip">历史 ${sum.history.length} 条 · ${sum.histChars} 字</span>
+        ${meta.windowRounds != null ? `<span class="tag-chip">原文窗口 ${meta.windowRounds} 轮</span>` : `<span class="tag-chip">约 ${sum.roundsEstimate} 轮（推算）</span>`}
+        ${firstStamp ? `<span class="tag-chip">首条 ${esc(firstStamp)} · 窗口首条不代表上次见面</span>` : ""}
+        ${lastStamp ? `<span class="tag-chip">末条 ${esc(lastStamp)}</span>` : ""}
+        ${meta.contextDepth != null ? `<span class="tag-chip">深度 ${meta.contextDepth === 0 ? "全部" : meta.contextDepth + " 轮"} · 必读${meta.contextMustRead === false ? "关" : "开"}</span>` : ""}
         <span class="tag-chip">估算 ${sum.estTokens} token</span></div>
         <div class="row"><button class="btn soft" data-ctx-view="${i}">查看分段</button>
         <button class="btn soft" data-ctx-copy="${i}">复制 JSON</button>
@@ -2836,7 +2873,7 @@ async function openContextInspector(){
     const r = logs[Number(b.dataset.ctxView)];
     const sum = ChatCore.summarizePayload(r.payload);
     showModal(`<h3>原始上下文 · ${esc(r.timeLabel || "")}</h3>
-      <p class="hint">模型 ${esc(r.model || "未记录")} · 总 ${sum.totalChars} 字 · 估算 ${sum.estTokens} token · 背景注入 ${sum.bgChars} 字 · 对话历史 ${sum.history.length} 条 ${sum.histChars} 字</p>
+      <p class="hint">${esc(ChatCore.inspectorKindLabel(r, sum))} · 模型 ${esc(r.model || "未记录")} · 总 ${sum.totalChars} 字 · 估算 ${sum.estTokens} token · 背景注入 ${sum.bgChars} 字 · 对话历史 ${sum.history.length} 条 ${sum.histChars} 字${sum.firstHistoryStamp ? " · 首条 " + esc(sum.firstHistoryStamp) + "（窗口首条不代表上次见面）" : ""}${sum.lastHistoryStamp ? " · 末条 " + esc(sum.lastHistoryStamp) : ""}。导出含完整对话与记忆原文，请勿随意分享。</p>
       <div class="row"><button class="btn soft" id="ctxBackBtn">返回列表</button>
       <button class="btn soft" id="ctxCopyBtn">复制 JSON</button>
       <button class="btn soft" id="ctxExportBtn">导出 Markdown</button></div>
@@ -3277,7 +3314,7 @@ function setupSettingsLayout(){
   panelEls.data.appendChild(vault);
   const ctxLog=document.createElement("div"); ctxLog.className="card";
   ctxLog.innerHTML=`<h3 class="card-title">原始上下文</h3>
-    <p class="hint">最近 20 轮发给网关的请求体，钥匙已脱敏，仅存本机，不进云同步与备份。可分段查看注入块与对话历史，或导出发给 Muse 排查。</p>
+    <p class="hint">最近 20 条发给网关的聊天请求体，钥匙已脱敏，仅存本机，不进云同步与备份。可分段查看注入块与对话历史，或导出发给 Muse 排查。导出含完整对话与记忆原文，请勿随意分享。</p>
     <div class="row"><button class="btn soft" id="ctxInspectorBtn">查看原始上下文</button></div>`;
   panelEls.data.appendChild(ctxLog);
   const cib = ctxLog.querySelector("#ctxInspectorBtn");
@@ -4610,6 +4647,11 @@ async function applySnapshotData(data){
     for(const [sel,key] of [["#setGatewayUrl","gatewayUrl"],["#setModel","model"],["#setFormat","format"],
         ["#setEmbedUrl","embedUrl"],["#setEmbedModel","embedModel"]]){
       const el=$(sel); if(el && document.activeElement!==el) el.value = S[key] ?? ""; }
+    const cdSync=$("#setContextDepth");
+    if(cdSync && document.activeElement!==cdSync)
+      cdSync.value = String(ChatCore.normalizeContextDepth(S.contextDepth));
+    const mrSync=$("#setContextMustRead");
+    if(mrSync && document.activeElement!==mrSync) mrSync.checked = S.contextMustRead!==false;
     try{ refreshProfileSelects(); renderProfileList(); }catch(_){}
     // Ombre 同一份配置：云端合并后对齐 MCP 条目与联动区，开关/地址/队列状态一并刷新
     try{ OC.syncOmbreConfig(S, "load"); await saveSettings();
@@ -4676,6 +4718,15 @@ async function pullPushQueue(){
       messages.push(m); ChatCore.ensureVersions(m); await dbPut("messages", m); ids.push(q.id);
       fresh.push(q.text);
       logActivity("proactive", "主动消息已送达", q.text).catch(()=>{});
+    }
+    /* 旧主动消息可能迟到：空闲时无条件重排全局顺序修 UI（发送中拉到的
+       也要在下一次空闲同步纠正，不能只在 fresh 时排）；在途请求时不重排
+       （beforeIdx 是下标，重排会让切片漂移），payload 靠 historyForApi
+       副本排序保序。只改内存、不回写库；顺序真变了才重渲染，免得拽滚动。 */
+    if(!sending){
+      const orderBefore = messages.map(m=>m.id).join("\u0001");
+      messages = ChatCore.sortContextMessages(messages);
+      if(!ids.length && messages.map(m=>m.id).join("\u0001") !== orderBefore) renderMessages();
     }
     /* 仅新拉到的消息通知（已按 id 去重，不重复发）；同批多条合并一条，防刷屏 */
     if(fresh.length){

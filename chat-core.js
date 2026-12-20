@@ -436,6 +436,54 @@ return parts;
    depthRounds<=0 表示全部；无论设多少，最近 10 轮永远原文带入，
    截断只整轮丢弃更早对话，绝不用摘要替代最近轮次。 */
 const MIN_CONTEXT_ROUNDS = 10;
+/* 入序归一化：调用方先把 scope 排成时间序，planContext 只管截断。
+   稳定排序（显式下标 tiebreak）：同 ts 保原序；缺 ts 用前一条有效 ts
+   定位保持相对位置，开头缺 ts 用首个有效 ts，全缺 ts 保持原序。
+   不用 0（缺 ts 的本轮消息会被甩到窗口最前），不用 Infinity
+   （旧导入消息会冒充最新）。只排副本，不改调用方数组、不回写消息库。 */
+function sortContextMessages(messages){
+  const list = Array.isArray(messages) ? messages : [];
+  const valid = m => { const n = Number(m && m.ts); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const firstValid = list.map(valid).find(n => n > 0) || 0;
+  let lastValid = firstValid;
+  return list.map((m, i) => {
+    const ts = valid(m);
+    if(ts) lastValid = ts;
+    return {m, i, key: ts || lastValid};
+  }).sort((a, b) => (a.key - b.key) || (a.i - b.i)).map(x => x.m);
+}
+/* 时间锚点事实句（合并进背景首块，不另起一块堆提示词）：
+   只给最近一条双方消息的时间戳，窗口首条只是截断起点。
+   缺 ts 不参与判定；不算间隔数值，未来 ts 原样标注。 */
+function contextTimeAnchor(scope, nameMe, nameYou){
+  const sorted = sortContextMessages(scope);
+  const latest = role => {
+    for(let i = sorted.length - 1; i >= 0; i--){
+      const m = sorted[i];
+      if(m && m.role === role && fmtMsgStamp(m.ts)) return fmtMsgStamp(m.ts);
+    }
+    return "";
+  };
+  const parts = [];
+  const me = latest("me"), you = latest("you");
+  if(me) parts.push("最近一条" + (nameMe || "七道") + "消息 " + me);
+  if(you) parts.push("最近一条" + (nameYou || "幽") + "消息 " + you);
+  if(!parts.length) return "";
+  return parts.join("，") + "；对话窗口首条只是截断起点，不代表上次见面，间隔只看相邻消息时间戳。";
+}
+/* 原文窗口元数据（查看器取证用）：轮数与首尾消息时间，
+   轮的数法与 selectContextMessages 一致：本人连发算一轮，工具结果不算。 */
+function contextWindowMeta(verbatim){
+  const list = Array.isArray(verbatim) ? verbatim : [];
+  let rounds = 0, firstTs = 0, lastTs = 0;
+  list.forEach((m, i) => {
+    if(m && m.role === "me" && !(list[i-1] && list[i-1].role === "me")) rounds++;
+    const ts = Number(m && m.ts);
+    if(Number.isFinite(ts) && ts > 0){ if(!firstTs) firstTs = ts; lastTs = ts; }
+  });
+  return {windowRounds: rounds, windowFirstTs: firstTs, windowLastTs: lastTs,
+    historyCount: list.length};
+}
 function selectContextMessages(messages, depthRounds){
   const list = Array.isArray(messages) ? messages : [];
   let depth = Number(depthRounds);
@@ -624,7 +672,7 @@ function annotateStaleText(text, staleBodies){
 
 /* ---------- v47：原始上下文查看器（纯函数部分） ----------
    记录只存请求体：钥匙字段脱敏、图片数据省略，
-   不进云同步、不进备份。保留最近 20 轮。 */
+   不进云同步、不进备份。保留最近 20 条请求。 */
 const INSPECTOR_KEEP = 20;
 const SECRET_KEY = /(authorization|api[-_]?key|x-api-key|token|secret|password|passwd|credential)/i;
 function redactPayload(value, keyHint){
@@ -637,7 +685,13 @@ function redactPayload(value, keyHint){
   if(Array.isArray(value)) return value.map(v => redactPayload(v, ""));
   if(value && typeof value === "object"){
     const out = {};
-    for(const [k, v] of Object.entries(value)) out[k] = redactPayload(v, k);
+    for(const [k, v] of Object.entries(value)){
+      // Anthropic 图片是 source:{type:"base64",data:<裸base64>}，
+      // 没有 data: 前缀，必须按结构省略，不能整段存进 IndexedDB。
+      if(k === "data" && value.type === "base64" && typeof v === "string")
+        out[k] = "[图片/文件数据已省略 · " + v.length + " 字]";
+      else out[k] = redactPayload(v, k);
+    }
     return out;
   }
   return value;
@@ -677,31 +731,64 @@ function summarizePayload(payload){
   const bgChars = blocks.reduce((n, b) => n + b.chars, 0);
   const histChars = history.reduce((n, h) => n + h.chars, 0);
   const totalChars = bgChars + histChars;
-  return {blocks, history, bgChars, histChars, totalChars,
+  // 首尾时间与轮数：有记录元数据时以元数据为准（见 inspectorToMarkdown），
+  // 这里从时间戳标注推算，供旧记录兜底，界面须标注「推算」。
+  const stamps = history.map(h => (h.text.match(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]/) || [""])[0]).filter(Boolean);
+  let roundsEstimate = 0;
+  history.forEach((h, i) => {
+    if(h.role === "user" && !h.text.includes("【系统提示 · 工具结果】")
+      && !h.text.includes("【系统记录：此前的工具结果")
+      && !(history[i-1] && history[i-1].role === "user"
+        && !history[i-1].text.includes("【系统提示 · 工具结果】"))) roundsEstimate++;
+  });
+  const legacyVision = !blocks.length && history.length === 1
+    && history[0].text.includes("请仔细读取图片内容");
+  return {blocks, history, bgChars, histChars, totalChars, legacyVision,
+    firstHistoryStamp: stamps[0] || "", lastHistoryStamp: stamps[stamps.length - 1] || "",
+    roundsEstimate,
     estTokens: estimateTokens(blocks.map(b => b.text).join("") + history.map(h => h.text).join(""))};
+}
+const INSPECTOR_KIND_LABELS = {chat:"聊天请求", reroll:"重说请求", tool:"工具续轮请求"};
+function inspectorKindLabel(record, sum){
+  if(sum && sum.legacyVision) return "旧版图片理解记录，非聊天请求";
+  return INSPECTOR_KIND_LABELS[record && record.kind] || "旧记录 · 类型未标注";
 }
 function inspectorToMarkdown(record){
   const sum = summarizePayload(record && record.payload);
+  const meta = (record && record.meta) || {};
   const lines = ["# 原始上下文 · " + (record && record.timeLabel || ""),
-    "", "- 模型：" + ((record && record.model) || "未记录"),
-    "- 本轮消息：" + ((record && record.userPreview) || ""),
-    "- 总字数：" + sum.totalChars + "（背景注入 " + sum.bgChars
+    "", "- 类型：" + inspectorKindLabel(record, sum),
+    "- 模型：" + ((record && record.model) || "未记录"),
+    "- 本轮消息：" + ((record && record.userPreview) || "")];
+  if(meta.contextDepth != null) lines.push("- 上下文深度：" + (meta.contextDepth === 0 ? "全部" : meta.contextDepth + " 轮")
+    + "，深度内原文必读：" + (meta.contextMustRead === false ? "关" : "开")
+    + (meta.format ? "，接口格式：" + meta.format : ""));
+  if(meta.windowRounds != null) lines.push("- 原文窗口：" + meta.windowRounds + " 轮 · "
+    + (meta.historyCount != null ? meta.historyCount : sum.history.length) + " 条"
+    + (meta.windowFirstTs ? "，首条 " + fmtMsgStamp(meta.windowFirstTs) + "（窗口首条不代表上次见面）" : "")
+    + (meta.windowLastTs ? "，末条 " + fmtMsgStamp(meta.windowLastTs) : ""));
+  else if(sum.firstHistoryStamp) lines.push("- 对话历史首条 " + sum.firstHistoryStamp
+    + "（推算，窗口首条不代表上次见面），末条 " + sum.lastHistoryStamp
+    + "，约 " + sum.roundsEstimate + " 轮（推算）");
+  lines.push("- 总字数：" + sum.totalChars + "（背景注入 " + sum.bgChars
       + " + 对话历史 " + sum.histChars + "），估算 token 约 " + sum.estTokens,
-    "", "## 背景注入块"];
+    "", "## 背景注入块");
   for(const b of sum.blocks) lines.push("", "### 【" + b.title + "】（" + b.chars + " 字）", "", b.text);
   lines.push("", "## 对话历史（" + sum.history.length + " 条）");
   for(const h of sum.history) lines.push("", "### " + h.role + "（" + h.chars + " 字）", "", h.text);
   lines.push("", "## 请求体 JSON", "", "```json",
-    JSON.stringify(record && record.payload, null, 2), "```", "");
+    JSON.stringify(redactPayload(record && record.payload), null, 2), "```", "");
   return lines.join("\n");
 }
 
 const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyAttachment, formatBytes, fileMedia, attachmentForApi, extractOutputFiles, extractUrls, linkReadForApi, mergeSettings, isEmptySetting, splitBubbles, parseStreamDelta, extractThinkTags, parseAppearanceAction, splitSentences, ensureVersions, applyVersion, addVersion, switchVersion,
   parseUsage, mergeUsage, diaryDayKey, mergeDiaryByDay, appendDiary,
+  sortContextMessages, contextTimeAnchor, contextWindowMeta,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
   CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
   fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText,
-  INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload, inspectorToMarkdown, estimateTokens};
+  INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload,
+  inspectorKindLabel, inspectorToMarkdown, estimateTokens};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
