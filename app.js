@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v48"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v49"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -93,6 +93,19 @@ const dbAll = store => tx(store,"readonly", s=>s.getAll());
 const dbPut = (store,v) => tx(store,"readwrite", s=>s.put(v));
 const dbDel = (store,id) => tx(store,"readwrite", s=>s.delete(id));
 const dbClear = store => tx(store,"readwrite", s=>s.clear());
+/* 多表单事务写入：整批成功或整批回滚，不留半批数据（导入用）。 */
+function dbPutMany(entries){ if(!entries.length) return Promise.resolve(); return new Promise((res, rej)=>{
+let settled = false;
+const done = (f,v)=>{ if(!settled){ settled=true; clearTimeout(timer); f(v); } };
+const timer = setTimeout(()=>done(rej, new Error("本地数据库操作超时")), 15000);
+let t;
+try{ t = db.transaction([...new Set(entries.map(e=>e[0]))], "readwrite"); }
+catch(e){ done(rej, e); return; }
+for(const [store, v] of entries) t.objectStore(store).put(v);
+t.oncomplete = ()=>done(res);
+t.onerror = ()=>done(rej, t.error);
+t.onabort = ()=>done(rej, t.error || new Error("本地数据库操作中止"));
+});}
 async function kvGet(k, dflt){ const v = await tx("kv","readonly", s=>s.get(k)); return v ? v.v : dflt; }
 const kvSet = (k,v) => dbPut("kv",{k,v});
 
@@ -964,13 +977,13 @@ function historyForApi(recall, beforeIdx, format){
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
   if(persona.stance) blocks.push("【你现在的态度】" + personaDate + "\n" + persona.stance);
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】" + personaDate + "\n" + persona.imprint);
-  const facts = memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial).slice(0,20);
+  const facts = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial), 20);
   if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
   if(plan.summaryBlock) blocks.push(plan.summaryBlock);
   // 版块供稿：勾选的版块近况才带给幽（记忆设置可逐项开关、限份数与总字数）。
   // 优先级：记忆召回 → 挂念与提醒 → 日记 → 成长轨迹 → 动向。
   const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
-  const recentGrowth = memories.filter(m=>memKind(m)==="growth").slice(0,5).map(m=>"· "+m.body).join("\n");
+  const recentGrowth = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="growth" && m.subtype!=="chapter"), 5).map(m=>"· "+m.body).join("\n");
   const todos = concernPlan.kept.slice(0,5).map(m=>"· "+m.body).join("\n");
   const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
   const concerns = [todos ? "【你的挂念】\n"+todos : "", pendingRem ? "【待触发的提醒】\n"+pendingRem : ""].filter(Boolean).join("\n");
@@ -1920,7 +1933,7 @@ return `<div class="card"><h3 class="card-title">${label}</h3>
 <div class="row"><button class="btn soft" data-persona-save="${key}">保存</button></div></div>`;
 }
 function chunkHTML(c){
-const label = {online:"手机聊天",imported:"旧记忆",summary:"摘要"}[c.sourceType] || c.sourceType;
+const label = {online:"手机聊天",imported:"旧记忆",summary:"摘要",nuojiji:"糯叽机导入"}[c.sourceType] || c.sourceType;
 return `<div class="item chunk${c.chunkId===highlightChunkId?" flash":""}" data-chunk="${esc(c.chunkId)}">
 <h4>${esc(chunkTitle(c))}</h4><p>${esc(c.text)}</p>
 <div class="tags">
@@ -1934,7 +1947,7 @@ ${c.pinned?'<span class="tag-chip">置顶</span>':""}
 ${c.validity==="superseded"?'<span class="tag-chip">已被取代</span>':""}
 ${c.consolidated?'<span class="tag-chip">已固化</span>':'<span class="tag-chip">未固化</span>'}
 </div>
-<div class="when">${fmtTime(c.tsStart||c.createdAt||Date.now())}</div>
+<div class="when">${c.tsStart?fmtTime(c.tsStart):"日期不详"}</div>
 <div class="chunk-actions">
 <button data-ca="pin">${c.pinned?"取消置顶":"置顶"}</button>
 <button data-ca="sal-down">显著度−</button>
@@ -1986,7 +1999,7 @@ return `<div class="item" data-id="${m.id}"><h4>${esc(m.title)}</h4><p>${esc(m.b
 ${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
 ${m.confidence!=null?`<span class="tag-chip">置信度 ${Math.round(m.confidence*100)}%</span>`:""}
 ${m.done?'<span class="tag-chip">已完成</span>':""}${memKind(m)==="todo" && !m.done && ChatCore.filterStaleConcerns(memories.filter(x=>memKind(x)==="todo")).staleIds.has(m.id)?'<span class="tag-chip">已过时 · 不供稿</span>':""}${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}</div>
-<div class="when">${fmtTime(m.ts)}</div></div>`;
+<div class="when">${m.ts?fmtTime(m.ts):"日期不详"}</div></div>`;
 }
 function bindMemItems(root){
 if(!root) return;
@@ -2895,7 +2908,7 @@ $("#importBackup").onchange = async e=>{
 };
 const _nj=$("#importNuojiji"); if(_nj) _nj.onchange = async e=>{
   try{ const r = await importNuojiji(e.target.files[0]);
-    toast("Nuojiji 记忆已导入：碎片 "+r.chunks.length+"、卡片 "+r.cards.length+"、事实 "+r.facts.length);
+    toast(r.cancelled ? "已取消导入" : "Nuojiji 记忆已导入：" + r.detail);
   }catch(err){ toast(err.message || "导入失败，请确认是 Nuojiji 导出的 JSON"); }
   e.target.value="";
 };
@@ -4744,7 +4757,7 @@ function setupCloudCard(){
     <p class="hint">4. 在设置的环境变量与密钥中添加密钥 HOME_PASSWORD，值为自设访问密码；需要私藏云端保管时再添加 VAULT_KEY，值为任意长字符串。</p>
     <p class="hint">5. 需要通知推送时，先点上方「生成推送密钥」，再添加 VAPID_PUBLIC_KEY 与 VAPID_PRIVATE_KEY 两个密钥。</p>
     <p class="hint">6. 保存后重新部署（部署页重试最新部署，或等待下一次代码推送自动部署），刷新本页确认后端状态。</p>
-    <p class="hint">Nuojiji 记忆迁移：在 Nuojiji 记忆宫殿导出整角色记忆 JSON，或使用其备份 JSON，在下方「导入 Nuojiji 记忆」选择文件即可。向量不迁移，导入后本机重新向量化。</p>`;
+    <p class="hint">Nuojiji 记忆迁移：导入前先导出本应用备份。在 Nuojiji 记忆宫殿导出整角色记忆 JSON 后，于下方「导入 Nuojiji 记忆」选择文件：摘要分层保存（详细摘要进召回、大摘要进编年，不重复），单次与琐事事实归档为历史碎片，成长轨迹按原日期导入，历史立场与画像只作历史记录、不覆盖幽现在的状态；各历史版本与梦境日志不导入。向量不迁移，导入后本机重新向量化。</p>`;
   const panels = page.querySelectorAll(".settings-panel");
   const data = [...panels].find(p=>p.dataset.panel==="data");
   (data || page).appendChild(card);
@@ -4782,35 +4795,59 @@ async function renderCloudVaultCount(){
     el.textContent = "云端私藏 · 已封存 " + (r.count || 0) + " 条";
   }catch(_){ el.textContent = ""; }
 }
-/* Nuojiji 记忆导入：碎片进向量碎片库，摘要进卡片，事实进事实层，去重后记动向。 */
+/* Nuojiji 记忆导入：摘要分层进碎片/编年，事实分流，成长与历史层保存。
+   预检计数后经确认，单事务写入；不触碰聊天、设置与 persona，
+   不排队写回 Ombre，向量由现有 embedMissing 本机补齐。 */
 async function importNuojiji(file){
-  const data = JSON.parse(await file.text());
-  const r = CloudCore.parseNuojiji(data);
-  if(!r.total) throw new Error("文件中未识别到 Nuojiji 记忆（碎片、摘要或事实）");
-  let addedChunks = 0;
-  for(const c of r.chunks){
-    if(chunks.some(x=>x.chunkId === c.chunkId)) continue;
-    const full = {sourceType:"nuojiji", embedText:c.text.slice(0,600), labels:[], msgIds:[],
-      msgIdStart:"", msgIdEnd:"", tsStart:c.ts, tsEnd:c.ts, vec:"", dims:0, model:"",
-      supersededBy:"", lastSurfaced:0, createdAt:Date.now(), textHash:c.chunkId, ...c};
-    chunks.push(full); await dbPut("chunks", full); addedChunks++;
-  }
-  for(const card of r.cards){
-    if(memories.some(m=>m.id === card.id)) continue;
-    memories.unshift(card); await dbPut("memories", card);
-  }
-  for(const f of r.facts){
-    if(memories.some(m=>m.id === f.id)) continue;
-    const m = {id:f.id, kind:"fact", origin:"nuojiji", timeless:true,
-      title:f.text.slice(0,40), body:f.text, confidence:f.confidence,
-      pinned:f.pinned, tags:["Nuojiji 导入"], ts:f.ts, importance:4};
-    memories.unshift(m); await dbPut("memories", m);
-  }
-  renderPalace();
-  logActivity("system", "Nuojiji 记忆已导入",
-    "碎片 " + addedChunks + " 块、摘要卡片 " + r.cards.length + " 张、事实 " + r.facts.length + " 条。向量待本机重新计算。").catch(()=>{});
-  embedMissing().catch(()=>{});
-  return r;
+if(!MC || typeof MC.classifyFact !== "function" || typeof MC.factSimilarity !== "function")
+throw new Error("记忆模块未就绪，请刷新后重试");
+const data = JSON.parse(await file.text());
+const parsed = CloudCore.parseNuojiji(data, Date.now(), {classifyFact: MC.classifyFact});
+if(!parsed.total) throw new Error("文件中未识别到 Nuojiji 记忆（摘要、事实、成长或历史层）");
+const plan = CloudCore.planNuojijiImport(chunks, memories, parsed,
+{factSimilarity: MC.factSimilarity});
+const c = plan.counts;
+const addedTotal = c.addedChunks + c.addedCards + c.addedFacts + c.addedGrowth;
+const skipped = c.skippedDuplicates + c.skippedNearDupFacts;
+if(!addedTotal) return {cancelled:false, counts:c, addedTotal:0,
+detail:"文件中的记忆已全部存在，无新增。"};
+const meta = parsed.meta || {};
+const identity = [meta.characterName ? "角色：" + meta.characterName : "",
+meta.exportDate ? "导出日期：" + String(meta.exportDate).slice(0,10) : ""]
+.filter(Boolean).join("，");
+const capacityWarn = chunks.length + c.addedChunks > (Number(S.chunkLimit) || 3000)
+? "导入后碎片将超过容量上限，之后清理时较旧碎片可能先被移除。\n" : "";
+const dateWarn = parsed.stats && parsed.stats.dateMissing
+? "其中 " + parsed.stats.dateMissing + " 条无原日期，将标注日期不详。\n" : "";
+const ok = confirm("导入 Nuojiji 记忆？" + (identity ? "\n" + identity + "。" : "") + "\n\n"
++ "新增：碎片 " + c.addedChunks + " 块、编年卡片 " + c.addedCards + " 张、永久事实 "
++ c.addedFacts + " 条、成长轨迹 " + c.addedGrowth + " 条。\n"
++ (c.archivedFacts ? "其中 " + c.archivedFacts + " 条单次/琐事事实归档为历史碎片，不进永久事实层。\n" : "")
++ (skipped ? "跳过重复 " + skipped + " 条。\n" : "")
++ "历史立场与画像只作历史记录保存，不覆盖幽现在的状态；"
++ "各历史版本与梦境日志不导入。\n"
++ dateWarn + capacityWarn
++ "导入前请确认已导出本应用备份。向量将在本机自动补齐。");
+if(!ok) return {cancelled:true, counts:c};
+const chunkRows = plan.chunksToAdd.map(ch => ({sourceType:"nuojiji",
+embedText:ch.text.slice(0,600), labels:[], msgIds:[], msgIdStart:"", msgIdEnd:"",
+vec:"", dims:0, model:"", supersededBy:"", lastSurfaced:0,
+createdAt:Date.now(), textHash:ch.chunkId, ...ch}));
+await dbPutMany([
+...chunkRows.map(row => ["chunks", row]),
+...plan.memoriesToAdd.map(m => ["memories", m]),
+]);
+chunks = [...chunks, ...chunkRows].sort((a,b)=>(b.tsEnd||0)-(a.tsEnd||0));
+memories = CloudCore.mergeImportedMemories(memories, plan.memoriesToAdd);
+renderPalace();
+const detail = "新增碎片 " + c.addedChunks + " 块、编年卡片 " + c.addedCards
++ " 张、永久事实 " + c.addedFacts + " 条、成长轨迹 " + c.addedGrowth + " 条"
++ (c.archivedFacts ? "；归档历史事实 " + c.archivedFacts + " 条" : "")
++ (skipped ? "；跳过重复 " + skipped + " 条" : "")
++ "。向量待本机重新计算。";
+logActivity("system", "Nuojiji 记忆已导入", detail).catch(()=>{});
+scheduleAutoEmbed(300);
+return {cancelled:false, counts:c, addedTotal, detail};
 }
 
 

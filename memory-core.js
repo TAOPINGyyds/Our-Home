@@ -426,7 +426,7 @@ return h < 5? "深夜": h < 8? "清晨": h < 12? "上午": h < 14? "中午"
 : h < 18? "下午": h < 22? "晚上": "夜里";
 }
 const SOURCE_LABEL = {online:"手机聊天", imported:"旧记忆", summary:"摘要",
-tm:"线下相处", call:"通话", group:"群聊", diary:"日记", consolidation:"梦境卡片"};
+tm:"线下相处", call:"通话", group:"群聊", diary:"日记", consolidation:"梦境卡片", nuojiji:"糯叽机导入"};
 function formatInjection(selected, now) {
 if (!selected.length) return "";
 const sorted = [...selected].sort((a,b) => (a.tsStart||0) - (b.tsStart||0));

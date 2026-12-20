@@ -120,89 +120,332 @@ function buildSnapshot(state) {
 }
 
 /* ---------- Nuojiji 记忆导入 ----------
-   依据 APK 静态分析：其记忆宫殿支持整角色记忆 JSON 导入导出（覆盖式），
-   备份为明文 JSON（分表快照）。可识别的形态：
-   - 碎片 factVectors / chunks：{text, salience, pinned, tsStart, validity}
-   - 摘要 summaryEntries / summaries：{summary, date, importance, keywords}
-   - 事实 userFacts / facts：{content, confidence, pinned}
-   - 记忆本体 memory 文档内嵌 episodeSummary/userFacts/stance
-   导入只取文本层，向量不搬（模型维度不可靠），导入后本机重算。 */
+依据真实导出形态（type: nuojiji-memory，memory 内嵌 summaryHistory /
+userFacts / growthTrail / growthChapters / stance 等历史层），也兼容
+旧备份形态（factVectors / summaryEntries / facts 数组）。
+分层原则，避免旧材料污染当前状态：
+- 已合并进大摘要的子摘要只进召回碎片；大摘要只进编年卡片；独立摘要两边都进。
+- 导入碎片一律 consolidated:true（已在糯叽机固化过），不触发做梦重固化。
+- episodic / 琐事事实不进永久事实层，改作带日期标注的历史碎片保存。
+- 成长轨迹按原日期导入；立场/画像/阶段总结/工作记忆只作历史卡片与碎片，
+正文标注历史状态，绝不覆盖当前 persona。各历史版本数组与 dreamLog 不导入。
+- 全部确定性 ID + sourceKey，同一文件重复导入实际新增为 0。
+向量不迁移（模型维度不可靠），导入后本机重算。 */
 function textHash(t) {
-  let h = 5381; const s = String(t || "");
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
-  return h.toString(36);
+let h = 5381; const s = String(t || "");
+for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+return h.toString(36);
+}
+function parseImportTs(v) {
+if (v == null || v === "") return 0;
+if (typeof v === "number" && Number.isFinite(v)) {
+if (v > 1e12) return Math.round(v);
+if (v > 1e9) return Math.round(v * 1000);
+return 0;
+}
+const t = Date.parse(String(v));
+return Number.isFinite(t) && t > 0? t: 0;
+}
+function importDayLabel(ts) {
+if (!ts) return "日期不详";
+try {
+return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai",
+year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date(ts));
+} catch (_) { return new Date(ts).toISOString().slice(0, 10);}
+}
+/* 长文本按段落/句子拆到约 max 字一段，拼接不丢正文。 */
+function splitImportText(text, max) {
+const limit = max || 400;
+const t = String(text || "").trim();
+if (t.length <= limit) return t? [t]: [];
+const parts = [];
+let buf = "";
+const push = s => { if (s.trim()) parts.push(s.trim());};
+for (const para of t.split(/\n+/)) {
+const sentences = para.match(/[^。！？!?；;]+[。！？!?；;]?/g) || [para];
+for (const s of sentences) {
+if ((buf + s).length > limit && buf) { push(buf); buf = "";}
+if (s.length > limit) {
+if (buf) { push(buf); buf = "";}
+for (let i = 0; i < s.length; i += limit) push(s.slice(i, i + limit));
+} else buf += s;
+}
+if (buf) { push(buf); buf = "";}
+}
+if (buf) push(buf);
+return parts;
 }
 function collectArrays(data) {
-  const found = { chunks: [], summaries: [], facts: [] };
-  const seen = new Set();
-  const walk = (node, depth) => {
-    if (!node || typeof node !== "object" || depth > 6 || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) { for (const x of node) walk(x, depth + 1); return; }
-    for (const [k, v] of Object.entries(node)) {
-      if (!Array.isArray(v)) { walk(v, depth + 1); continue; }
-      if (/factVectors|chunks|vectorChunks/i.test(k)) found.chunks.push(...v);
-      else if (/summaryEntries|summaries|summaryHistory/i.test(k)) found.summaries.push(...v);
-      else if (/userFacts|facts/i.test(k)) found.facts.push(...v);
-      else walk(v, depth + 1);
-    }
-  };
-  walk(data, 0);
-  return found;
+const found = { chunks: [], summaries: [], facts: [], growth: [], chapters: []};
+const seen = new Set();
+const walk = (node, depth) => {
+if (!node || typeof node!== "object" || depth > 6 || seen.has(node)) return;
+seen.add(node);
+if (Array.isArray(node)) { for (const x of node) walk(x, depth + 1); return;}
+for (const [k, v] of Object.entries(node)) {
+if (!Array.isArray(v)) { walk(v, depth + 1); continue;}
+if (/factVectors|chunks|vectorChunks/i.test(k)) found.chunks.push(...v);
+else if (/summaryEntries|summaries|summaryHistory/i.test(k)) found.summaries.push(...v);
+else if (/growthTrail/i.test(k)) found.growth.push(...v);
+else if (/growthChapters/i.test(k)) found.chapters.push(...v);
+else if (/^(userFacts|facts)$/i.test(k)) found.facts.push(...v);
+else walk(v, depth + 1);
 }
-function parseNuojiji(data, now) {
-  const ts = now || Date.now();
-  const { chunks, summaries, facts } = collectArrays(data);
-  const outChunks = [], outCards = [], outFacts = [];
-  const seenText = new Set();
-  const pushChunk = (text, extra) => {
-    const t = String(text || "").trim();
-    if (t.length < 8) return;
-    const h = textHash(t);
-    if (seenText.has(h)) return;
-    seenText.add(h);
-    outChunks.push({ chunkId: "nuojiji-" + h, text: t, source: "Nuojiji 导入",
-      ts: extra.ts || ts, salience: extra.salience, pinned: !!extra.pinned,
-      validity: "active", consolidated: false, surfaceCount: 0, importedFrom: "nuojiji" });
-  };
-  for (const c of chunks) {
-    if (!c || typeof c !== "object") continue;
-    if (c.validity === "superseded") continue;
-    pushChunk(c.text || c.content, {
-      ts: Number(c.tsStart || c.createdAt || c.ts) || ts,
-      salience: Math.min(1, Math.max(0.05, Number(c.salience) || 0.5)),
-      pinned: c.pinned });
-  }
-  for (const s of summaries) {
-    if (!s || typeof s !== "object") continue;
-    const t = String(s.summary || s.content || s.text || "").trim();
-    if (t.length < 8) continue;
-    const h = textHash(t);
-    if (seenText.has("card" + h)) continue;
-    seenText.add("card" + h);
-    const when = Date.parse(s.date || s.dateRange || "") || Number(s.createdAt) || ts;
-    outCards.push({ id: "nuojiji-card-" + h, title: t.slice(0, 40), body: t,
-      ts: when, source: "Nuojiji 导入", kind: "summary",
-      importance: Number(s.importance) || 3, importedFrom: "nuojiji" });
-    pushChunk(t, { ts: when, salience: 0.6, pinned: Number(s.importance) >= 5 });
-  }
-  for (const f of facts) {
-    if (!f || typeof f !== "object") continue;
-    const t = String(f.content || f.text || "").trim();
-    if (t.length < 2) continue;
-    const h = textHash(t);
-    if (seenText.has("fact" + h)) continue;
-    seenText.add("fact" + h);
-    outFacts.push({ id: "nuojiji-fact-" + h, text: t, ts,
-      confidence: Math.min(1, Math.max(0, Number(f.confidence) || 0.65)),
-      pinned: !!f.pinned, source: "Nuojiji 导入", importedFrom: "nuojiji" });
-  }
-  return { chunks: outChunks, cards: outCards, facts: outFacts,
-    total: outChunks.length + outCards.length + outFacts.length };
+};
+walk(data, 0);
+return found;
+}
+/* 找到内嵌记忆本体（含历史层字段的那个对象）。 */
+function findMemoryDoc(data) {
+if (!data || typeof data!== "object") return null;
+if (data.memory && typeof data.memory === "object") return data.memory;
+const keys = ["summaryHistory", "userFacts", "growthTrail", "stance", "episodeSummary"];
+if (keys.some(k => k in data)) return data;
+return null;
+}
+const IMPORT_SALIENCE = { 1: 0.35, 2: 0.45, 3: 0.55, 4: 0.65, 5: 0.75};
+function parseNuojiji(data, now, opts) {
+const tsNow = now || Date.now();
+const classifyFact = opts && typeof opts.classifyFact === "function"? opts.classifyFact: null;
+const { chunks, summaries, facts, growth, chapters} = collectArrays(data);
+const doc = findMemoryDoc(data) || {};
+const outChunks = [], outCards = [], outFacts = [], outGrowth = [];
+const seenKey = new Set();
+const stats = { summaryChunks: 0, summaryCards: 0, archivedFacts: 0,
+historyCards: 0, historyChunks: 0, dateMissing: 0, futureDates: 0};
+const clampTs = t => {
+if (!t) { stats.dateMissing++; return 0;}
+if (t > tsNow + 86400000) { stats.futureDates++; return tsNow;}
+return t;
+};
+const pushChunk = (text, extra) => {
+const t = String(text || "").trim();
+if (t.length < 2 || seenKey.has(extra.sourceKey)) return false;
+seenKey.add(extra.sourceKey);
+outChunks.push({ chunkId: "nuojiji-chunk-" + textHash(extra.sourceKey + "|" + t),
+text: t, source: "Nuojiji 导入", sourceKey: extra.sourceKey,
+ts: extra.ts || 0, tsStart: extra.ts || 0, tsEnd: extra.ts || 0,
+salience: extra.salience, pinned: false, importance: extra.importance || 3,
+validity: "active", consolidated: true, surfaceCount: 0, importedFrom: "nuojiji"});
+return true;
+};
+for (const c of chunks) {
+if (!c || typeof c!== "object" || c.validity === "superseded") continue;
+const t = String(c.text || c.content || "").trim();
+if (t.length < 8) continue;
+pushChunk(t, { sourceKey: "chunk:" + (c.id!= null? c.id: textHash(t)),
+ts: clampTs(parseImportTs(c.tsStart || c.createdAt || c.ts)),
+salience: Math.min(0.75, Math.max(0.05, Number(c.salience) || 0.5))});
+}
+let latestSummaryTs = 0;
+for (const s of summaries) {
+if (!s || typeof s!== "object") continue;
+const t = String(s.summary || s.content || s.text || "").trim();
+if (t.length < 8) continue;
+const fromTs = parseImportTs(s.dateRange && s.dateRange.start);
+const toTs = parseImportTs(s.dateRange && s.dateRange.end);
+const when = clampTs(parseImportTs(s.date) || toTs || parseImportTs(s.createdAt));
+if (when > latestSummaryTs) latestSummaryTs = when;
+const importance = Math.min(5, Math.max(1, Number(s.importance) || 3));
+const sourceKey = "summary:" + (s.id!= null? s.id: textHash(t));
+const isBig =!!s.isBigSummary;
+const isMergedChild =!!s.mergedIntoBigSummary;
+if (!isBig) {
+let addedSeg = false;
+splitImportText(t, 400).forEach((seg, i) => {
+if (pushChunk(seg, { sourceKey: i ? sourceKey + ":seg" + i : sourceKey,
+ts: when, importance, salience: IMPORT_SALIENCE[importance]})) addedSeg = true;
+});
+if (addedSeg) stats.summaryChunks++;
+}
+if (isBig || !isMergedChild) {
+const cardKey = sourceKey + ":card";
+if (!seenKey.has(cardKey)) {
+seenKey.add(cardKey);
+outCards.push({ id: "nuojiji-card-" + textHash(sourceKey + "|" + t),
+kind: "summary", subtype: isBig? "big-summary": "summary",
+title: t.slice(0, 40), body: t, ts: when,
+fromTs: fromTs ? Math.min(fromTs, tsNow) : undefined,
+toTs: toTs ? Math.min(toTs, tsNow) : undefined,
+source: "Nuojiji 导入", sourceKey, tags: ["Nuojiji 导入"],
+importance, importedFrom: "nuojiji",
+childSourceKeys: Array.isArray(s.childSummaryIds)
+? s.childSummaryIds.map(id => "summary:" + id): undefined});
+stats.summaryCards++;
+}
+}
+}
+const factRows = [];
+for (const f of facts) {
+if (!f || typeof f!== "object") continue;
+const t = String(f.content || f.text || "").trim();
+if (t.length < 2) continue;
+const when = clampTs(parseImportTs(f.createdAt) || parseImportTs(f.originAt)
+|| parseImportTs(f.dateStr));
+const sourceKey = "fact:" + textHash(t);
+if (seenKey.has(sourceKey)) continue;
+seenKey.add(sourceKey);
+const episodic = f.kind === "episodic";
+const trivial = classifyFact?!!classifyFact(t).trivial: false;
+factRows.push({ t, when, sourceKey, episodic, trivial,
+confidence: Math.min(1, Math.max(0, Number(f.confidence) || 0.65)),
+pinned:false});
+}
+/* 批次内去重胜出顺序：日期新、confidence 高者优先。 */
+factRows.sort((a, b) => (b.when - a.when) || (b.confidence - a.confidence));
+for (const f of factRows) {
+if (f.episodic || f.trivial) {
+const label = "（糯叽机时期记录 · " + importDayLabel(f.when) + "）";
+if (pushChunk(label + f.t, { sourceKey: f.sourceKey + ":archived",
+ts: f.when, salience: 0.35, importance: 2})) stats.archivedFacts++;
+} else {
+outFacts.push({ id: "nuojiji-fact-" + textHash(f.sourceKey + "|" + f.t),
+text: f.t, ts: f.when, confidence: f.confidence, pinned: f.pinned,
+source: "Nuojiji 导入", sourceKey: f.sourceKey, importedFrom: "nuojiji"});
+}
+}
+for (const g of growth) {
+if (!g || typeof g!== "object") continue;
+const t = String(g.text || "").trim();
+if (t.length < 2) continue;
+const sourceKey = "growth:" + (g.id!= null? g.id: textHash(t));
+if (seenKey.has(sourceKey)) continue;
+seenKey.add(sourceKey);
+const tag = g.type === "self"? "自我": g.type === "relational"? "关系": String(g.type || "成长");
+outGrowth.push({ id: "nuojiji-growth-" + textHash(sourceKey + "|" + t),
+kind: "growth", title: t.slice(0, 40), body: t,
+ts: clampTs(parseImportTs(g.createdAt)), tags: [tag, "Nuojiji 导入"],
+source: "Nuojiji 导入", sourceKey, importance: 3, importedFrom: "nuojiji"});
+}
+for (const ch of chapters) {
+if (!ch || typeof ch!== "object") continue;
+const title = String(ch.title || "").trim();
+const summary = String(ch.summary || "").trim();
+const body = [title, summary].filter(Boolean).join("\n");
+if (body.length < 2) continue;
+const sourceKey = "growth-chapter:" + (ch.id!= null? ch.id: textHash(body));
+if (seenKey.has(sourceKey)) continue;
+seenKey.add(sourceKey);
+outGrowth.push({ id: "nuojiji-growth-" + textHash(sourceKey + "|" + body),
+kind: "growth", subtype: "chapter", title: title || body.slice(0, 40), body,
+ts: clampTs(parseImportTs(ch.createdAt)), tags: ["成长章节", "Nuojiji 导入"],
+source: "Nuojiji 导入", sourceKey, importance: 3, importedFrom: "nuojiji"});
+}
+const historyLayers = [
+["stance", "立场", doc.stance && doc.stance.text, doc.stance && doc.stance.updatedAt],
+["selfStance", "自我立场", doc.selfStance && doc.selfStance.text, doc.selfStance && doc.selfStance.updatedAt],
+["portrait", "画像", doc.portrait && doc.portrait.text, doc.portrait && doc.portrait.updatedAt],
+["episodeSummary", "阶段总结", doc.episodeSummary,
+latestSummaryTs || parseImportTs(data && data.exportDate)],
+["workingMemory", "工作记忆", doc.workingMemory && doc.workingMemory.text,
+doc.workingMemory && (doc.workingMemory.updatedAt || doc.workingMemory.materialTs)],
+];
+for (const [key, label, rawText, rawTs] of historyLayers) {
+const t = String(rawText || "").trim();
+if (t.length < 2) continue;
+const when = clampTs(parseImportTs(rawTs));
+const day = importDayLabel(when);
+const prefix = "（糯叽机时期历史状态 · " + label + " · " + day + "）这是 " + day + " 前后的历史记录，不是现在的状态。\n";
+const sourceKey = "history:" + key;
+const cardKey = sourceKey + ":card";
+if (!seenKey.has(cardKey)) {
+seenKey.add(cardKey);
+outCards.push({ id: "nuojiji-card-" + textHash(sourceKey + "|" + t),
+kind: "summary", subtype: "history", title: "历史状态 · " + label,
+body: prefix + t, ts: when, source: "Nuojiji 导入", sourceKey,
+tags: ["Nuojiji 导入", "历史状态"], importance: 3, importedFrom: "nuojiji"});
+stats.historyCards++;
+}
+splitImportText(t, 400).forEach((seg, i) => {
+if (pushChunk(prefix + seg, { sourceKey: sourceKey + ":chunk:" + i,
+ts: when, salience: 0.35, importance: 2})) stats.historyChunks++;
+});
+}
+const batchId = "nuojiji-batch-" + textHash([...seenKey].sort().join("|"));
+for (const list of [outChunks, outCards, outFacts, outGrowth])
+for (const item of list) item.importBatchId = batchId;
+return { chunks: outChunks, cards: outCards, facts: outFacts, growth: outGrowth,
+batchId, stats,
+meta: { characterName: data && data.character && data.character.name || "",
+userName: data && data.user && data.user.name || "",
+exportDate: data && data.exportDate || "",
+summaryCount: data && data.summaryCount, factCount: data && data.factCount },
+total: outChunks.length + outCards.length + outFacts.length + outGrowth.length};
+}
+function normImportText(t) {
+return String(t || "").replace(/[\s，。！？、；：,.!?;:""''「」『』（）()·…—-]/g, "").toLowerCase();
+}
+/* 导入预检：对照现有碎片/记忆算出真正要写入的集合与互斥计数。
+不写库；app 只负责确认、事务写入与反馈。factSimilarity 由 app 注入复用。 */
+function planNuojijiImport(existingChunks, existingMemories, parsed, opts) {
+const similarity = opts && typeof opts.factSimilarity === "function"? opts.factSimilarity: null;
+const chunkIds = new Set((existingChunks || []).map(c => c.chunkId));
+const chunkKeys = new Set((existingChunks || []).map(c => c.sourceKey).filter(Boolean));
+const chunkTexts = new Set((existingChunks || []).map(c => normImportText(c.text)));
+const memIds = new Set((existingMemories || []).map(m => m.id));
+const memKeys = new Set((existingMemories || []).map(m => m.sourceKey).filter(Boolean));
+const memBodies = new Set((existingMemories || []).map(m => normImportText(m.body)));
+const counts = { addedChunks: 0, addedCards: 0, addedFacts: 0, addedGrowth: 0,
+archivedFacts: 0, skippedDuplicates: 0, skippedNearDupFacts: 0};
+const chunksToAdd = [];
+for (const c of parsed.chunks || []) {
+if (chunkIds.has(c.chunkId) || chunkKeys.has(c.sourceKey)
+|| chunkTexts.has(normImportText(c.text))) { counts.skippedDuplicates++; continue;}
+chunkIds.add(c.chunkId); chunkKeys.add(c.sourceKey);
+chunkTexts.add(normImportText(c.text));
+chunksToAdd.push(c); counts.addedChunks++;
+if (String(c.sourceKey || "").endsWith(":archived")) counts.archivedFacts++;
+}
+const memoriesToAdd = [];
+const acceptMemory = (m, bucket) => {
+if (memIds.has(m.id) || memKeys.has(m.sourceKey)
+|| memBodies.has(normImportText(m.body))) { counts.skippedDuplicates++; return false;}
+memIds.add(m.id); memKeys.add(m.sourceKey);
+memBodies.add(normImportText(m.body));
+memoriesToAdd.push(m); counts[bucket]++;
+return true;
+};
+for (const card of parsed.cards || []) acceptMemory(card, "addedCards");
+const factPool = (existingMemories || [])
+.filter(m => (m.kind || "imported") === "fact" &&!m.superseded)
+.map(m => String(m.body || ""));
+for (const f of parsed.facts || []) {
+if (memIds.has(f.id) || memKeys.has(f.sourceKey)) { counts.skippedDuplicates++; continue; }
+const nearDup = similarity
+? factPool.some(body => similarity(body, f.text) >= 0.8)
+: factPool.some(body => normImportText(body) === normImportText(f.text));
+if (nearDup) { counts.skippedNearDupFacts++; continue;}
+const m = { id: f.id, kind: "fact", origin: "nuojiji", timeless: true,
+title: f.text.slice(0, 40), body: f.text, confidence: f.confidence,
+pinned: f.pinned, tags: ["Nuojiji 导入"], ts: f.ts, importance: 4,
+source: "Nuojiji 导入", sourceKey: f.sourceKey,
+importedFrom: "nuojiji", importBatchId: f.importBatchId};
+if (acceptMemory(m, "addedFacts")) factPool.push(f.text);
+}
+for (const g of parsed.growth || []) acceptMemory(g, "addedGrowth");
+return { chunksToAdd, memoriesToAdd, counts, batchId: parsed.batchId};
+}
+/* 新记忆按 ts 倒序稳定合并；同 ts 时现有记录在前，保留其相对顺序。 */
+function mergeImportedMemories(existing, additions) {
+const tagged = [
+...(existing || []).map((m, i) => ({ m, rank: 0, i})),
+...(additions || []).map((m, i) => ({ m, rank: 1, i})),
+];
+tagged.sort((a, b) => ((Number(b.m.ts) || 0) - (Number(a.m.ts) || 0))
+|| (a.rank - b.rank) || (a.i - b.i));
+return tagged.map(x => x.m);
+}
+/* 每轮注入名额：现有记录优先，导入的历史记录只填剩余名额。 */
+function prioritizeExisting(items, limit) {
+const list = items || [];
+const isImported = m => m && (m.importedFrom === "nuojiji" || m.origin === "nuojiji");
+return [...list.filter(m =>!isImported(m)),...list.filter(isImported)]
+.slice(0, limit);
 }
 
 const api = { SECRET_KEYS, sanitizeSettings, mergeSettings, mergeById, mergeSnapshot,
-  buildSnapshot, parseNuojiji, textHash, COLLECTIONS };
+  buildSnapshot, parseNuojiji, planNuojijiImport, mergeImportedMemories,
+  prioritizeExisting, splitImportText, textHash, COLLECTIONS };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.CloudCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
