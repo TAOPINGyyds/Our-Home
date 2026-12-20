@@ -621,8 +621,9 @@ function concernTokens(text){
   const t = String(text || "").toLowerCase();
   const tokens = new Set();
   for(const m of t.matchAll(/\d+\s*号/g)) tokens.add(m[0].replace(/\s/g, ""));
-  for(const m of t.matchAll(/[a-z0-9]{2,}/g)) tokens.add(m[0]);
-  const cjk = t.replace(/[^一-鿿]/g, "");
+  const rest = t.replace(/\d+\s*号/g, " ");
+  for(const m of rest.matchAll(/[a-z0-9]{2,}/g)) tokens.add(m[0]);
+  const cjk = rest.replace(/[^一-鿿]/g, "");
   for(let i = 0; i + 1 < cjk.length; i++) tokens.add(cjk.slice(i, i + 2));
   return tokens;
 }
@@ -633,8 +634,17 @@ function concernOverlap(a, b){
   for(const x of ta) if(tb.has(x)) hit++;
   return hit / Math.min(ta.size, tb.size);
 }
+/* 仅共享「N号」不算同主题（18号日记 vs 18号机票）：
+   同日且有内容重叠，或整体重叠过线，才算同一件事。
+   挂念过滤与工作记忆标注共用同一判据。 */
+function staleTopicMatch(a, b){
+  const ta = concernTokens(a), tb = concernTokens(b);
+  const sharedDay = [...ta].some(x => /^\d+号$/.test(x) && tb.has(x));
+  const sharedContent = [...ta].filter(x => !/^\d+号$/.test(x) && tb.has(x)).length;
+  return concernOverlap(a, b) >= 0.22 || (sharedDay && sharedContent >= 1);
+}
 function filterStaleConcerns(todos){
-  const list = (Array.isArray(todos) ? todos : []).filter(t => t && !t.done);
+  const list = (Array.isArray(todos) ? todos : []).filter(t => t && !t.done && !t.superseded);
   const stale = [];
   const staleIds = new Set();
   for(const older of list){
@@ -643,9 +653,7 @@ function filterStaleConcerns(todos){
       if((Number(newer.ts) || 0) <= (Number(older.ts) || 0)) continue;
       if(!CONCERN_NEGATION.test(String(newer.body || ""))) continue;
       if(CONCERN_NEGATION.test(String(older.body || ""))) continue;
-      const sharedDay = [...concernTokens(older.body)].some(x => /^\d+号$/.test(x)
-        && concernTokens(newer.body).has(x));
-      if(sharedDay || concernOverlap(older.body, newer.body) >= 0.22){
+      if(staleTopicMatch(older.body, newer.body)){
         stale.push({todo: older, by: newer});
         staleIds.add(older.id);
         break;
@@ -661,13 +669,34 @@ function annotateStaleText(text, staleBodies){
   if(!text || !bodies.length) return String(text || "");
   return String(text).split(/(?<=[。！？\n])/).map(sentence => {
     if(!sentence.trim() || sentence.includes("可能已过时")) return sentence;
-    const hit = bodies.some(b => {
-      const sharedDay = [...concernTokens(sentence)].some(x => /^\d+号$/.test(x)
-        && concernTokens(b).has(x));
-      return sharedDay || concernOverlap(sentence, b) >= 0.3;
-    });
+    const hit = bodies.some(b => staleTopicMatch(sentence, b));
     return hit ? sentence.replace(/\s*$/, "") + "（此项可能已过时，以最新记录为准）" : sentence;
   }).join("");
+}
+
+/* v52：日记供稿去重。只影响供稿组装，不删日记数据。
+   相似度由调用方注入（app 传 OmbreCore.textOverlap），不在此再造一套。
+   判据与注入形态一致：正文前 200 字；高阈值 + 长度比下限，
+   短条目只做规范化精确去重；信与日记不互删。保留最新一份，
+   调用方应在 slice 之前调用以便回填满额。 */
+function dedupeDiaryFeed(entries, similarityFn){
+  const list = [...(entries || [])].filter(d => d && String(d.body || "").trim());
+  const norm = t => String(t || "").replace(/[\s，。！？、；：「」『』《》“”‘’·…—\-_=+*#>]+/g, "").toLowerCase();
+  const kept = [];
+  for(const d of list){
+    const body = String(d.body).slice(0, 200);
+    const dup = kept.some(k => {
+      if((k.kind === "letter") !== (d.kind === "letter")) return false;
+      const kb = String(k.body).slice(0, 200);
+      if(norm(kb) === norm(body)) return true;
+      if(Math.min(kb.length, body.length) < 40) return false;
+      const ratio = Math.min(kb.length, body.length) / Math.max(kb.length, body.length);
+      if(ratio < 0.6) return false;
+      return typeof similarityFn === "function" && similarityFn(kb, body) >= 0.85;
+    });
+    if(!dup) kept.push(d);
+  }
+  return kept;
 }
 
 /* ---------- v47：原始上下文查看器（纯函数部分） ----------
@@ -863,7 +892,7 @@ const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyA
   sortContextMessages, contextTimeAnchor, contextWindowMeta,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
   CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
-  fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText,
+  fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText, dedupeDiaryFeed,
   INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload,
   inspectorKindLabel, inspectorToMarkdown, estimateTokens,
   EXPORT_LIMITS, exportByteLength, splitExportText,

@@ -494,11 +494,39 @@ let hit = 0; for (const g of gx) if (gy.has(g)) hit++;
 return hit / Math.max(gx.size, gy.size);
 }
 
+/* v52：事实供稿排序与疑似冲突标记（只标记、不抑制、不删存量）。
+   现有事实优先于导入事实，组内新者优先、同 ts 保持原序。
+   冲突判定保守：两条仅差否定词（去掉否定后高度相似且长度接近）
+   才标记，双方都带否定不标记，主语不同/互补偏好自然不标记。
+   裁决走已有 superseded 机制。 */
+const FACT_NEGATION = /(不愿意|不肯|不要|不许|不能|不可以|不会|不该|别|没|没有|拒绝|禁止)/g;
+function rankFacts(facts, limit){
+const list = (facts || []).filter(f => f && String(f.body || "").trim() && !f.superseded);
+const isImported = f => f.importedFrom === "nuojiji" || f.origin === "nuojiji";
+const ranked = list.map((f, i) => ({f, i})).sort((a, b) =>
+(isImported(a.f) - isImported(b.f))
+|| ((Number(b.f.ts) || 0) - (Number(a.f.ts) || 0)) || (a.i - b.i)).map(x => x.f);
+const conflictIds = new Set();
+const negCount = t => (String(t || "").match(FACT_NEGATION) || []).length;
+for(let i = 0; i < ranked.length; i++) for(let j = i + 1; j < ranked.length; j++){
+const a = ranked[i], b = ranked[j];
+const na = negCount(a.body), nb = negCount(b.body);
+if((na > 0) === (nb > 0)) continue;
+const strip = t => String(t || "").replace(/不(愿意|可以|能够|应该)/g, "$1").replace(FACT_NEGATION, "");
+if(Math.abs(normFactText(a.body).length - normFactText(b.body).length) > 8) continue;
+if(normFactText(strip(a.body)).slice(0, 3) === normFactText(strip(b.body)).slice(0, 3)
+&& factSimilarity(strip(a.body), strip(b.body)) >= 0.88){
+conflictIds.add(a.id); conflictIds.add(b.id);
+}
+}
+return {ranked: limit ? ranked.slice(0, limit) : ranked, conflictIds};
+}
+
 const api = {clamp, isFillerMessage, salienceOf, chunkMessages, groupRounds, speakersOfChunkText, mergeLegacyChunks, extractLabels,
 tokenize, bm25Scores, median, calibrateGate, combinedScore, properNames,
 PROBE_RE, cosineVec, normalizeVec, vecToB64, b64ToVec,
 retentionScore, planCapacityCleanup, relativeTime, periodOfDay, formatInjection,
-FACT_CATEGORIES, FACT_RULES, classifyFact, factGate, factSimilarity};
+FACT_CATEGORIES, FACT_RULES, classifyFact, factGate, factSimilarity, rankFacts};
 if (typeof module!== "undefined" && module.exports) module.exports = api;
 root.MemCore = api;
 })(typeof window!== "undefined"? window: globalThis);

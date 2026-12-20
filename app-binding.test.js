@@ -60,9 +60,9 @@ ok("v50 上下文入序与锚点接线：historyForApi 排序副本、锚点进�
     "historyForApi 必须对 scope 副本排序");
   assert.ok(hist.includes("ChatCore.contextTimeAnchor(scope"),
     "时间锚点必须进背景首块");
-  assert.ok(src.includes('const APP_VERSION = "v51"'), "APP_VERSION 须为 v51");
+  assert.ok(src.includes('const APP_VERSION = "v52"'), "APP_VERSION 须为 v52");
   const sw = fs.readFileSync(__dirname + "/sw.js", "utf8");
-  assert.ok(sw.includes('const CACHE = "you-home-v51"'), "sw CACHE 须与 APP_VERSION 一致");
+  assert.ok(sw.includes('const CACHE = "you-home-v52"'), "sw CACHE 须与 APP_VERSION 一致");
 });
 
 console.log(`app-binding: ${passed} 组通过`);
@@ -134,3 +134,14 @@ ok("v51 Ombre 防重复接线：发送前查 ledger、isError 不算成功、失
   assert.ok((src.match(/OC\.diaryCandidate\(v[,)]/g) || []).length >= 3,
     "手动保存、幽写日记、幽改日记都须走同一入队去重");
 });
+
+ok("v52 背景瘦身接线：MCP去重共用、能力独立块、日记去重、事实排序", () => {
+  const src = fs.readFileSync(__dirname + "/app.js", "utf8");
+  assert.ok(src.includes("ActionCore.dedupeMcpServers(mcpCandidates())"));
+  assert.ok(src.includes("ChatCore.dedupeDiaryFeed(diary, OC.textOverlap).slice(0,3)"));
+  assert.ok(src.includes("MC.rankFacts("));
+  assert.ok(src.includes('const APP_VERSION = "v52"'));
+  const act = fs.readFileSync(__dirname + "/action-core.js", "utf8");
+  assert.ok(act.includes("【能力清单】"));
+});
+console.log("app-binding v52 测试全过");

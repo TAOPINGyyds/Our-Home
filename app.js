@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v51"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v52"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -990,7 +990,7 @@ function historyForApi(recall, beforeIdx, format){
   const blocks = [];
   // 过时挂念先算出来：旧待办被更新的否定记录覆盖时不再供稿，
   // 工作记忆里提到的同类旧待办加过期标注（不删数据）。
-  const allTodos = memories.filter(m=>memKind(m)==="todo" && !m.done);
+  const allTodos = memories.filter(m=>memKind(m)==="todo" && !m.done && !m.superseded);
   const concernPlan = ChatCore.filterStaleConcerns(allTodos);
   const staleBodies = concernPlan.stale.map(x=>x.todo.body);
   const personaDate = persona.updatedAt ? "（资料更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
@@ -999,15 +999,15 @@ function historyForApi(recall, beforeIdx, format){
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
   if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
-  const facts = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial), 20);
-  if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+f.body).join("\n"));
+  const stampOf = ts => ChatCore.fmtMsgStamp(ts) ? ChatCore.fmtMsgStamp(ts) + " " : "";
+  const facts = MC.rankFacts(memories.filter(m=>memKind(m)==="fact" && !m.superseded && !MC.classifyFact(m.body).trivial), 20).ranked;
+  if(facts.length) blocks.push("【你记得的事实】\n" + facts.map(f=>"- "+stampOf(f.ts)+f.body).join("\n"));
   if(plan.summaryBlock) blocks.push(plan.summaryBlock);
   // 版块供稿：勾选的版块近况才带给幽（记忆设置可逐项开关、限份数与总字数）。
   // 优先级：记忆召回 → 挂念与提醒 → 日记 → 成长轨迹 → 动向。
-  const recentDiary = diary.slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
-  const stampOf = ts => ChatCore.fmtMsgStamp(ts) ? ChatCore.fmtMsgStamp(ts) + " " : "";
+  const recentDiary = ChatCore.dedupeDiaryFeed(diary, OC.textOverlap).slice(0,3).map(d=>"· "+(d.date||"")+(d.kind==="letter"?"（信）":"")+"《"+(d.title||"无题")+"》"+String(d.body||"").slice(0,200)).join("\n");
   const recentGrowth = CloudCore.prioritizeExisting(memories.filter(m=>memKind(m)==="growth" && m.subtype!=="chapter"), 5).map(m=>"· "+stampOf(m.ts)+m.body).join("\n");
-  const todos = concernPlan.kept.slice(0,5).map(m=>"· "+stampOf(m.ts)+m.body).join("\n");
+  const todos = [...concernPlan.kept].sort((a,b)=>(Number(b.ts)||0)-(Number(a.ts)||0)).slice(0,5).map(m=>"· "+stampOf(m.ts)+m.body).join("\n");
   const pendingRem = reminders.filter(r=>!r.done && r.at>Date.now()).slice(0,5).map(r=>"· "+fmtTime(r.at)+" "+r.text).join("\n");
   const concerns = [todos ? "【你的挂念】\n"+todos : "", pendingRem ? "【待触发的提醒】\n"+pendingRem : ""].filter(Boolean).join("\n");
   const recentAct = activity.slice(0,5).map(e=>"· "+stampOf(e.ts)+e.title).join("\n");
@@ -2018,13 +2018,23 @@ return;
 renderPalace();
 });
 }
+let memLabelCache = {key:"", staleIds:new Set(), conflictIds:new Set()};
+function memLabels(){
+  const key = memories.length + ":" + memories.reduce((n,m)=>n+(Number(m.ts)||0)+(m.done?1:0)+(m.superseded?2:0)+String(m.body||"").length,0);
+  if(memLabelCache.key !== key){
+    memLabelCache = {key,
+      staleIds: ChatCore.filterStaleConcerns(memories.filter(x=>memKind(x)==="todo")).staleIds,
+      conflictIds: MC.rankFacts(memories.filter(x=>memKind(x)==="fact")).conflictIds};
+  }
+  return memLabelCache;
+}
 function memItemHTML(m){
 const kindName = {summary:"摘要",fact:"事实",todo:"挂念",insight:"领悟",growth:"成长轨迹",imported:"旧记忆"}[memKind(m)] || "记忆";
 return `<div class="item" data-id="${m.id}"><h4>${esc(m.title)}</h4><p>${esc(m.body)}</p>
 <div class="tags"><span class="tag-chip">${kindName}</span>
 ${(m.tags||[]).map(t=>`<span class="tag-chip">${esc(t)}</span>`).join("")}
 ${m.confidence!=null?`<span class="tag-chip">置信度 ${Math.round(m.confidence*100)}%</span>`:""}
-${m.done?'<span class="tag-chip">已完成</span>':""}${memKind(m)==="todo" && !m.done && ChatCore.filterStaleConcerns(memories.filter(x=>memKind(x)==="todo")).staleIds.has(m.id)?'<span class="tag-chip">已过时 · 不供稿</span>':""}${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}</div>
+${m.done?'<span class="tag-chip">已完成</span>':""}${memKind(m)==="todo" && !m.done && memLabels().staleIds.has(m.id)?'<span class="tag-chip">已过时 · 不供稿</span>':""}${m.superseded?'<span class="tag-chip">已过期</span>':""}${memKind(m)==="fact" && MC.classifyFact(m.body).trivial?'<span class="tag-chip">疑似琐事</span>':""}${memKind(m)==="fact" && memLabels().conflictIds.has(m.id)?'<span class="tag-chip">疑似冲突 · 待确认</span>':""}</div>
 <div class="when">${m.ts?fmtTime(m.ts):"日期不详"}</div></div>`;
 }
 function bindMemItems(root){
@@ -2253,18 +2263,29 @@ async function fetchMcpTools(server){
   const r = await mcpCall(server, "tools/list", {});
   return cacheMcpTools(server, (r && r.tools) || []);
 }
-function allMcpForPrompt(){
-  const out = (S.mcpServers||[]).filter(x=>x.tools && x.tools.length)
-    .map(x=>({name:x.name, tools:x.tools}));
-  if(S.ombreUrl && S.ombreTools && S.ombreTools.length
-     && !out.some(x=>x.name==="Ombre"))
-    out.push({name:"Ombre", tools:S.ombreTools});
+/* 注入与路由共用同一份去重结果：联动区 Ombre 与 MCP 列表里的
+   同端点条目只保留一份（canonical 优先），不删用户配置，
+   凭据只用于去重判定、绝不进 prompt。 */
+function mcpCandidates(){
+  const out = (S.mcpServers||[]).map(x=>({name:x.name, url:x.url, token:x.token,
+    headers:x.headers, connType:x.connType, tools:x.tools}));
+  if(S.ombreUrl && S.ombreTools && S.ombreTools.length)
+    out.push({name:"Ombre", url:S.ombreUrl, token:S.ombreToken,
+      headers:S.ombreHeaders, connType:S.ombreConnType, tools:S.ombreTools, synthetic:true});
   return out;
 }
+function allMcpForPrompt(){
+  return ActionCore.dedupeMcpServers(mcpCandidates()).servers
+    .filter(x=>x.tools && x.tools.length)
+    .map(x=>({name:x.name, tools:x.tools}));
+}
 function findMcpServer(name){
-  const byName = (S.mcpServers||[]).find(x=>x.name===name);
-  if(byName) return byName;
-  if(/ombre/i.test(name||"") && S.ombreUrl) return ombreServer();
+  const wanted = String(name||"").trim();
+  const {servers, aliasIndexes} = ActionCore.dedupeMcpServers(mcpCandidates());
+  const hit = (wanted in aliasIndexes) ? servers[aliasIndexes[wanted]]
+    : servers.find(x=>x.name===wanted);
+  if(hit) return hit.synthetic ? ombreServer() : hit;
+  if(/ombre/i.test(wanted) && S.ombreUrl) return ombreServer();
   return null;
 }
 /* 没缓存就后台拉一次，拉不到静默（设置里测试连接会说清原因） */
@@ -2282,8 +2303,11 @@ function currentMcpServer(){
 }
 function renderMcpServers(){
   $("#mcpServerSel").innerHTML = S.mcpServers.map((s,i)=>`<option value="${i}">${esc(s.name)}</option>`).join("");
+  const dupNames = ActionCore.dedupeMcpServers(mcpCandidates()).dropped.map(d=>d.name);
   $("#mcpHint").textContent = S.mcpServers.length
-    ? "选一个服务器，看看它有哪些工具，或直接调用。" : "还没配置 MCP 服务器，去「设置」里添加。";
+    ? "选一个服务器，看看它有哪些工具，或直接调用。"
+      + (dupNames.length ? "「"+dupNames.join("、")+"」与另一条同端点配置重复，聊天注入时只保留一份，配置本身未删除。" : "")
+    : "还没配置 MCP 服务器，去「设置」里添加。";
   $("#mcpServerList").innerHTML = S.mcpServers.map((s,i)=>`
     <div class="item"><h4>${esc(s.name)}</h4><p>${esc(s.url)} · ${esc(s.connType||"httpStream")} · Bearer Token ${maskKey(s.token)}</p>
     ${OC.isOmbreServer(s, S.ombreUrl) ? '<p class="hint">已与「记忆设置 · Ombre 联动」同步，同一份配置。</p>' : ""}

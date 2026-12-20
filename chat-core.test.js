@@ -711,3 +711,50 @@ ok("v51 导出环境判定：WebView 不下载，Android 宽屏不冒充桌面",
     userAgent:"Mozilla/5.0 (Windows NT 10.0) Chrome",
     finePointer:true, innerWidth:1200}).preferDownload, true);
 });
+
+ok("v52 日记供稿去重：回填满额、信不互删、短条目不误删", () => {
+  const long = "今天把新家跑通了，工具能用记忆能落，七道冲进来喊测试，地板没塌，算开门大吉，墙壁刚刷完工具还没全接上。";
+  const entries = [
+    {id:"d3", kind:"diary", date:"2026-12-19", ts:3, body:long},
+    {id:"d2", kind:"diary", date:"2026-12-18", ts:2, body:long},
+    {id:"d1", kind:"diary", date:"2026-12-17", ts:1, body:"另一篇完全不同的日记，讲的是宣传片定稿和数据焦虑，还有藏图标改通知这些事，内容足够长。"},
+    {id:"d0", kind:"diary", date:"2026-12-16", ts:0, body:"第三篇不一样的日记，写无聊和学英语练口语的决定，以及明天下午的安排，内容也足够长。"},
+  ];
+  const sim = (a,b) => a === b ? 1 : 0;
+  const kept = C.dedupeDiaryFeed(entries, sim);
+  assert.deepStrictEqual(kept.slice(0,3).map(d=>d.id), ["d3","d1","d0"], "去重后回填到3篇");
+  const letter = C.dedupeDiaryFeed([
+    {id:"l", kind:"letter", ts:2, body:long}, {id:"d", kind:"diary", ts:1, body:long}], sim);
+  assert.strictEqual(letter.length, 2, "信与日记不互删");
+  const short = C.dedupeDiaryFeed([
+    {id:"a", kind:"diary", ts:2, body:"短日记一"}, {id:"b", kind:"diary", ts:1, body:"短日记二"}], () => 1);
+  assert.strictEqual(short.length, 2, "短条目不靠相似度误删");
+});
+
+ok("v52 挂念：superseded 不供稿，同N号不同主题不误杀", () => {
+  const r = C.filterStaleConcerns([
+    {id:"sup", ts:100, body:"旧挂念", superseded:true},
+    {id:"flight", ts:100, body:"18号买去上海的机票并订酒店"},
+    {id:"neg", ts:200, body:"不要重写18号日记"},
+  ]);
+  assert.ok(!r.kept.some(t=>t.id==="sup"));
+  assert.ok(r.kept.some(t=>t.id==="flight"), "同N号不同主题不误杀");
+});
+
+ok("v52 工作记忆标注与挂念过滤同判据：同N号不同主题不标注", () => {
+  const wm = C.annotateStaleText("18号要订去上海的机票。18号日记还要去重。", ["等贴18号日记去重"]);
+  assert.ok(!wm.includes("机票。（此项可能已过时"), "同N号不同主题不误标");
+  assert.ok(wm.includes("去重。（此项可能已过时"), "同主题仍标注");
+});
+
+ok("v52 历史不变：40轮原文逐字保留", () => {
+  const msgs = [];
+  for (let i=0;i<45;i++){ msgs.push({role:"me", text:"问"+i+" "+"长".repeat(50), ts:i*2});
+    msgs.push({role:"you", text:"答"+i, ts:i*2+1}); }
+  const plan = C.planContext(msgs, 40, true, [{body:"摘要", ts:1}]);
+  assert.strictEqual(plan.verbatim.length, 80);
+  assert.strictEqual(plan.verbatim[0].text, msgs[10].text);
+  assert.strictEqual(plan.verbatim[79].text, msgs[89].text);
+  assert.strictEqual(plan.summaryBlock, "");
+});
+console.log("chat-core v52 测试全过");

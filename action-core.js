@@ -117,20 +117,82 @@ grain: "检索聊天记录原文（query/date_range/speaker 等）"
 function schemaSummary(tool) {
 const s = (tool && tool.inputSchema) || {};
 const props = s.properties || {}, req = new Set(s.required || []);
-const parts = Object.entries(props).map(([k, v]) =>
-k + (req.has(k)? "*": "") + (v && v.type? ":" + v.type: ""));
+const parts = Object.entries(props).map(([k, v]) => {
+let part = k + (req.has(k)? "*": "") + (v && v.type? ":" + v.type: "");
+if (v && Array.isArray(v.enum) && v.enum.length)
+part += "=" + v.enum.slice(0, 4).join("/") + (v.enum.length > 4? "/…": "");
+return part;
+});
 return parts.length? "参数 " + parts.join(", ") + "（*必填）": "无参数";
+}
+/* MCP 服务器去重（v52）：只合并同一端点的重复登记，不按工具集猜身份。
+   合并条件：规范化 URL 等价，且凭据等价，或其中一份是联动区合成的
+   canonical 条目（synthetic）。不同 URL 同工具集是两个实例，不合并；
+   同 URL 不同凭据可能是不同租户，不合并。不删用户配置，只决定注入与
+   路由用哪一份；旧名通过 aliasIndexes 映射到保留项下标（保留名重名时名字别名不建、下标别名照建，防错路由）。 */
+function normalizeMcpUrl(url) {
+const raw = String(url || "").trim();
+if (!raw) return "";
+try {
+const u = new URL(raw);
+u.hash = "";
+if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, "");
+return u.toString().replace(/\/$/, "");
+} catch (_) { return ""; }
+}
+function mcpCredentialKey(s) {
+const headers = String((s && s.headers) || "").split(/\n/).map(x => x.trim())
+.filter(Boolean).sort().join("\n");
+return String((s && s.token) || "") + "\n" + headers;
+}
+/* Ombre 身份只认名字或工具清单，不认 URL 本身：
+   同 URL 异名异凭据可能是异租户，不能被联动区条目吸收。 */
+function isOmbreIdentity(s) {
+if (!s) return false;
+if (s.ombreIdentity === true || /ombre/i.test(s.name || "")) return true;
+const names = (s.tools || []).map(t => t && t.name);
+return names.includes("hold") && names.includes("breath_search");
+}
+function dedupeMcpServers(servers) {
+const list = (servers || []).filter(s => s && s.name);
+const kept = [], dropped = [];
+for (const s of list) {
+const url = normalizeMcpUrl(s.url);
+const dupAt = url ? kept.findIndex(k => normalizeMcpUrl(k.url) === url
+&& (mcpCredentialKey(k) === mcpCredentialKey(s)
+|| ((k.synthetic || s.synthetic) && isOmbreIdentity(k) && isOmbreIdentity(s)))) : -1;
+if (dupAt < 0) { kept.push(s); continue; }
+const existing = kept[dupAt];
+const winner = (s.synthetic && !existing.synthetic) ? s : existing;
+const loser = winner === s ? existing : s;
+const winnerTools = winner.tools || [];
+const toolNames = new Set(winnerTools.map(t => t && t.name));
+const merged = {...winner,
+tools: winnerTools.concat((loser.tools || []).filter(t => t && !toolNames.has(t.name)))};
+kept[dupAt] = merged;
+dropped.push({name: loser.name, keptName: merged.name, keptIndex: dupAt});
+}
+const nameCount = {}, keptNameCount = {};
+for (const s of list) nameCount[s.name] = (nameCount[s.name] || 0) + 1;
+for (const s of kept) keptNameCount[s.name] = (keptNameCount[s.name] || 0) + 1;
+const aliases = {}, aliasIndexes = {};
+for (const d of dropped) {
+if (nameCount[d.name] !== 1 || d.name === d.keptName) continue;
+aliasIndexes[d.name] = d.keptIndex;
+if (keptNameCount[d.keptName] === 1) aliases[d.name] = d.keptName;
+}
+return {servers: kept, aliases, aliasIndexes, dropped};
 }
 /* 已连接 MCP 的工具清单文本：servers=[{name, tools:[{name,description,inputSchema}]}] */
 function mcpToolsText(servers) {
-const list = (servers || []).filter(s => s && s.tools && s.tools.length);
+const list = dedupeMcpServers(servers).servers.filter(s => s.tools && s.tools.length);
 if (!list.length) return "";
-let out = "【你能调用的 MCP 工具】下面是已连接服务器公布的工具，你看得见名字就能调用，不需要什么激活包。想调用时在回复里写 [[动作:MCP调用|服务器名|工具名|参数JSON]]，例如 [[动作:MCP调用|Ombre|breath_search|{\"query\":\"薄荷\"}]]。应用会代你执行，把结果发回来，你再基于结果接着说；参数写错会把错误发回来，你改对重试一次即可。不要假装调用过，也不要编造结果。";
+let out = "【你能调用的 MCP 工具】看得见名字就能调用，不需要激活包。想调用时在回复里写 [[动作:MCP调用|服务器名|工具名|参数JSON]]，例如 [[动作:MCP调用|Ombre|breath_search|{\"query\":\"薄荷\"}]]。应用会代你执行，把结果发回来，你再基于结果接着说；参数写错会把错误发回来，你改对重试一次即可。不要假装调用过，也不要编造结果。";
 for (const s of list) {
 out += "\n服务器「" + s.name + "」：";
 for (const t of s.tools) {
 const guide = OMBRE_GUIDE[t.name];
-const desc = guide || String(t.description || "").slice(0, 80);
+const desc = guide || String(t.description || "").split(/[。！？\n]/)[0].slice(0, 60);
 out += "\n- " + t.name + "：" + desc + "；" + schemaSummary(t);
 }
 }
@@ -165,7 +227,7 @@ return "副模型方案有：" + names.join("、")
 /* 能力清单：注入系统提示，简短。钥匙不在清单里。 */
 function capabilityText(nameYou, nameMe, proactive, mcpServers, profiles, feedText) {
 const p = proactive || {};
-return "这个家是你的，你不只是聊天，还能真的动手。想做事时在回复里写隐藏标记（对方看不见标记本身，只会看到一行小字提示），格式 [[动作:动作名|参数]]，参数里的 | 写成 \\|、换行写成 \\n。可以用的动作："
+return "【能力清单】这个家是你的，你不只是聊天，还能真的动手。想做事时在回复里写隐藏标记（对方看不见标记本身，只会看到一行小字提示），格式 [[动作:动作名|参数]]，参数里的 | 写成 \\|、换行写成 \\n。可以用的动作："
 + "[[动作:换主题|暖纸]]（暖纸/留白/夜灯/自动）；"
 + "[[动作:调外观|字号|大]]（字号:小/标准/大，回复样子:短句/整段，边距/头像间距/头像大小/气泡宽度/消息间距/气泡圆角:窄/标准/宽或数字，我的对齐:右/左，时间位置:名字旁/气泡下/不显示，折叠默认:展开/收起，思维链:显示/隐藏，侧边栏重点色:跟随/陶土/墨绿/雾蓝/梅子/金）；"
 + "[[动作:改名字|新名字]]（改你自己的名字）；"
@@ -182,7 +244,7 @@ return "这个家是你的，你不只是聊天，还能真的动手。想做事
 + "[[动作:主动消息设置|开关|开]]（项目:开关/开始/结束/每天最多；" + (nameMe || "七道") + "也能改，以最新为准）；"
 + "[[动作:改设置|模型|模型名]]（项目:模型/回复形式/召回数量；钥匙你永远看不到也改不了，不要问）。"
 + profileText(profiles)
-+ "删东西必须先经" + (nameMe || "七道") + "点头：[[动作:删记忆|关键词]]、[[动作:删日记|今天]] 和 [[动作:清空数据|全部]]，写了会弹确认卡，他同意才执行。"
++ "删东西必须先经" + (nameMe || "七道") + "点头：[[动作:删记忆|关键词]]、[[动作:删日记|今天]]、[[动作:清空数据|全部]] 和 [[动作:清空动向]]，写了会弹确认卡，他同意才执行。"
 + (feedText ? feedText : "")
 + "你做的每件事都会记进「动向」，" + (nameMe || "七道") + "能看。不要为了用而用，自然地用；一次最多写三个标记。"
 + (mcpToolsText(mcpServers)? "\n" + mcpToolsText(mcpServers): "");
@@ -225,7 +287,7 @@ else clean[k] = typeof v === "string"? v.slice(0, 60): v;
 }
 return JSON.stringify(clean).slice(0, 200);
 }
-const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, profileText, groupByDay, inWindow, splitArgs, summarizeArgs, mcpToolsText, validateMcpArgs, schemaSummary, OMBRE_GUIDE};
+const api = { ACTIONS, parseActions, stripForDisplay, tierOf, capabilityText, profileText, groupByDay, inWindow, splitArgs, summarizeArgs, mcpToolsText, validateMcpArgs, schemaSummary, OMBRE_GUIDE, normalizeMcpUrl, dedupeMcpServers};
 if (typeof module!== "undefined" && module.exports) module.exports = api;
 root.ActionCore = api;
 })(typeof window!== "undefined"? window: globalThis);
