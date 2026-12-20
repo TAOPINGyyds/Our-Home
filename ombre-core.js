@@ -70,7 +70,10 @@ function makeCandidate(input) {
   const body = String(input.body || "").trim();
   if (!body) return null;
   const hash = hashText(kind + "\n" + title + "\n" + body);
-  const sourceMark = `[来源:幽的新家·${KIND_LABEL[kind] || kind}·${hash.slice(0, 8)}]`;
+  const bodyHash = hashText(body);
+  const sourceKey = input.sourceKey || "";
+  const sourceMark = `[来源:幽的新家·${KIND_LABEL[kind] || kind}·${hash.slice(0, 8)}`
+    + (sourceKey ? `·${sourceKey}` : "") + `]`;
   return {
     id: "obq:" + hash, hash, kind, title, body,
     tags: [...new Set([...(input.tags || []), "幽的新家"])],
@@ -80,6 +83,17 @@ function makeCandidate(input) {
     reason: dedupeReason(input.reason || KIND_REASON[kind] || "自动写回"),
     mergedCount: input.mergedCount || 1,
     attempts: input.attempts || 0, lastError: input.lastError || "",
+    bodyHash, sourceKey,
+    sourceKeys: [...new Set([sourceKey, ...(input.sourceKeys || [])].filter(Boolean))],
+    componentHashes: [...new Set([hash, ...(input.componentHashes || [])].filter(Boolean))],
+    components: Array.isArray(input.components) ? input.components : [],
+    diaryId: input.diaryId || "", diaryDate: input.diaryDate || "",
+    fullBodyHash: input.fullBodyHash || bodyHash,
+    enqueuedAt: input.enqueuedAt || Date.now(),
+    updatedAt: input.updatedAt || Date.now(),
+    nextRetryAt: input.nextRetryAt || 0,
+    unknownResult: !!input.unknownResult,
+    blockedReason: input.blockedReason || "",
   };
 }
 /* 显式指令只认「记住 / 记下来 / 别忘了」三种明确说法；
@@ -156,24 +170,139 @@ function cardCandidate(mem, opts) {
     kind: "card", title: mem.title || "提炼卡片",
     body: String(mem.body).trim().slice(0, 1200),
     tags: mem.tags || [], source: mem.source || "dream", ts: opts.ts || mem.ts,
+    sourceKey: mem.sourceKey || (mem.id ? "card:" + mem.id + ":" + hashText(String(mem.body).trim().slice(0, 1200)) : ""),
     reason: mem.origin === "dream" || (mem.source || "dream") === "dream" ? "做梦提炼" : "摘要提炼",
   });
 }
 function diaryCandidate(diary, opts) {
   opts = opts || {};
   if (!diary || !String(diary.body || "").trim()) return null;
+  const body = String(diary.body).trim().slice(0, 4000);
+  const diaryId = String(diary.id || diary.date || localDayKey(diary.ts || Date.now()));
+  const diaryDate = String(diary.date || localDayKey(diary.ts || Date.now()));
+  const previous = String(opts.previousBody || "").trim().slice(0, 4000);
+  const isAppend = previous && body.length > previous.length && body.startsWith(previous);
+  const sendBody = isAppend ? body.slice(previous.length).trim() : body;
+  if (!sendBody) return null;
   return makeCandidate({
     kind: "diary",
-    title: (diary.kind === "letter" ? "信 · " : "日记 · ") + (diary.title || "无题"),
-    body: String(diary.body).trim().slice(0, 4000),
+    title: (diary.kind === "letter" ? "信 · " : "日记 · ") + (diary.title || "无题")
+      + (isAppend ? "（续写增量）" : ""),
+    body: sendBody,
     tags: [diary.kind === "letter" ? "信" : "日记"], source: "diary",
-    ts: opts.ts || diary.ts, reason: "日记保存",
+    ts: opts.ts || diary.updatedAt || diary.ts,
+    reason: isAppend ? "日记续写增量" : "日记保存",
+    sourceKey: "diary:" + diaryId,
+    fullBodyHash: hashText(body),
+    diaryId, diaryDate,
   });
 }
 /* 记账：哈希已发送/已判定重复，就不再发 */
 function ledgerStatus(hash, ledger) {
   const row = (ledger || []).find(r => r.hash === hash);
   return row ? row.status : "";
+}
+function ledgerRowMatchesCandidate(row, cand) {
+  if (!row || !cand) return false;
+  const hashes = new Set([cand.hash, ...(cand.componentHashes || [])].filter(Boolean));
+  if (hashes.has(row.hash)) return true;
+  if ((row.componentHashes || []).some(h => hashes.has(h))) return true;
+  const keys = new Set([cand.sourceKey, ...(cand.sourceKeys || [])].filter(Boolean));
+  if (row.sourceKey && keys.has(row.sourceKey)) return true;
+  if ((row.sourceKeys || []).some(k => keys.has(k))) return true;
+  return false;
+}
+function candidateLedgerState(cand, ledger) {
+  const rows = (ledger || []).filter(r =>
+    ["sent", "skipped-duplicate", "dropped"].includes(r.status)
+    && !(r.status === "dropped" && Number(cand && cand.enqueuedAt) > Number(r.ts || 0)));
+  if (!cand) return { state: "none", sentHashes: [], sentSourceKeys: [] };
+  const declaredComponents = cand.components || [];
+  if (declaredComponents.length > 1) {
+    const states = declaredComponents.map(c => candidateLedgerState(c, ledger).state);
+    const done = states.filter(x => ["sent", "skipped-duplicate", "dropped"].includes(x)).length;
+    if (done === states.length)
+      return { state: "sent", sentHashes: declaredComponents.map(c=>c.hash), sentSourceKeys: [] };
+    if (done > 0)
+      return { state: "partial", sentHashes: declaredComponents.filter((c,i)=>
+        ["sent","skipped-duplicate","dropped"].includes(states[i])).map(c=>c.hash),
+        sentSourceKeys: [] };
+  }
+  const own = rows.find(r => r.hash === cand.hash
+    || (cand.sourceKey && r.sourceKey === cand.sourceKey
+      && r.fullBodyHash && cand.fullBodyHash && r.fullBodyHash === cand.fullBodyHash));
+  if (own) return { state: own.status, row: own, sentHashes: [cand.hash],
+    sentSourceKeys: cand.sourceKey ? [cand.sourceKey] : [] };
+  const components = cand.components || [];
+  const componentHashes = [...new Set([...(cand.componentHashes || []),
+    ...components.map(c => c.hash)].filter(Boolean))].filter(h => h !== cand.hash);
+  const sentHashes = componentHashes.filter(h => rows.some(r => r.hash === h
+    || (r.componentHashes || []).includes(h)));
+  const sourceKeys = [...new Set([...(cand.sourceKeys || []),
+    ...components.map(c => c.sourceKey)].filter(Boolean))]
+    .filter(k => k !== cand.sourceKey);
+  const sentSourceKeys = sourceKeys.filter(k => rows.some(r => r.sourceKey === k
+    || (r.sourceKeys || []).includes(k)));
+  const totalParts = Math.max(componentHashes.length, sourceKeys.length);
+  const sentParts = Math.max(sentHashes.length, sentSourceKeys.length);
+  if (totalParts && sentParts >= totalParts)
+    return { state: "sent", sentHashes, sentSourceKeys };
+  if (sentParts)
+    return { state: "partial", sentHashes, sentSourceKeys };
+  const revisedDiary = cand.kind === "diary" && cand.sourceKey && rows.some(r =>
+    r.status === "sent" && r.sourceKey === cand.sourceKey
+    && r.fullBodyHash && cand.fullBodyHash && r.fullBodyHash !== cand.fullBodyHash
+    && !/续写增量/.test(cand.reason || ""));
+  return { state: revisedDiary ? "revised-diary" : "none", sentHashes, sentSourceKeys };
+}
+function unsentRemainder(cand, ledger) {
+  const components = (cand && cand.components) || [];
+  if (!components.length) return null;
+  const unsent = components.filter(c =>
+    candidateLedgerState(c, ledger).state === "none");
+  if (!unsent.length) return null;
+  if (unsent.length === components.length) return cand;
+  return unsent.reduce((acc, c) => acc ? mergeCandidates(acc, c) : c, null);
+}
+function pruneQueueAgainstLedger(queue, ledger) {
+  const kept = [], removed = [], blocked = [], remainders = [];
+  const seen = new Set();
+  for (const cand of queue || []) {
+    if (cand && cand.id && seen.has(cand.id)) continue;
+    if (cand && cand.id) seen.add(cand.id);
+    if (cand && cand.forceSend) { kept.push(cand); continue; }
+    const state = candidateLedgerState(cand, ledger);
+    if (state.state === "revised-diary" && !cand.blockedReason) {
+      kept.push({ ...cand,
+        blockedReason: "旧版日记已写回 Ombre，修订版已暂停自动发送，避免整篇重复；确认后点「仍要发送」。" });
+      continue;
+    }
+    if (["sent", "skipped-duplicate", "dropped"].includes(state.state)) {
+      removed.push({ cand, state: state.state });
+      continue;
+    }
+    if (state.state === "partial") {
+      const remainder = unsentRemainder(cand, ledger);
+      if (remainder && remainder.hash !== cand.hash) {
+        kept.push(remainder);
+        remainders.push({ from: cand, to: remainder });
+      } else {
+        const held = { ...cand,
+          blockedReason: "合并条目中已有部分写回 Ombre，为防重复整条暂停发送；请展开核对后手动删除或保留。" };
+        kept.push(held);
+        blocked.push(held);
+      }
+      continue;
+    }
+    kept.push(cand);
+  }
+  return { queue: kept, removed, blocked, remainders };
+}
+function ombreStatusText(queue, status) {
+  const text = String(status || "");
+  if ((queue || []).length && /队列已清空|队列为空/.test(text))
+    return `待写回 ${(queue || []).length} 条，尚未清空。`;
+  return text;
 }
 
 /* ---------- 队列合并与每日限额 ----------
@@ -191,35 +320,72 @@ function mergeCandidates(a, b) {
   const [keep, other] = (KIND_PRIORITY[a.kind] || 0) >= (KIND_PRIORITY[b.kind] || 0) ? [a, b] : [b, a];
   let body;
   if (a.kind === "diary" && b.kind === "diary") {
-    body = (a.ts >= b.ts ? a : b).body; // 同日日记以最新版为准
-  } else if (normalizeText(keep.body).includes(normalizeText(other.body).slice(0, 60))
-      && normalizeText(other.body).length >= 12) {
+    const newest = (b.ts > a.ts || (b.ts === a.ts
+      && (b.enqueuedAt || 0) >= (a.enqueuedAt || 0))) ? b : a;
+    const older = newest === a ? b : a;
+    // 全文未发送时又续写增量：合并成完整新版，不能只剩增量丢前半段。
+    body = /续写增量/.test(newest.reason || "")
+      ? (older.hash === newest.hash || older.body.endsWith(newest.body)
+          ? older.body : older.body + newest.body)
+      : newest.body;
+  } else if (normalizeText(other.body).length >= 12
+      && normalizeText(keep.body).includes(normalizeText(other.body))) {
     body = keep.body;
-  } else if (normalizeText(other.body).includes(normalizeText(keep.body).slice(0, 60))
-      && normalizeText(keep.body).length >= 12) {
+  } else if (normalizeText(keep.body).length >= 12
+      && normalizeText(other.body).includes(normalizeText(keep.body))) {
     body = other.body;
   } else {
     body = keep.body + "\n" + other.body;
   }
   const reason = dedupeReason([a.reason || KIND_REASON[a.kind], b.reason || KIND_REASON[b.kind]].filter(Boolean).join("；"));
+  const newestDiary = a.kind === "diary" && b.kind === "diary" ? (a.ts >= b.ts ? a : b) : null;
+  const componentOf = c => (c.components && c.components.length) ? c.components : [{
+    id: c.id, hash: c.hash, kind: c.kind, title: c.title, body: c.body,
+    tags: c.tags || [], source: c.source || "", ts: c.ts,
+    reason: c.reason || "", sourceKey: c.sourceKey || "",
+    sourceKeys: c.sourceKeys || [], componentHashes: c.componentHashes || [c.hash],
+    diaryId: c.diaryId || "", diaryDate: c.diaryDate || "",
+    content: c.content || "", sourceMark: c.sourceMark || "",
+    tool: c.tool || (c.kind === "diary" ? "grow" : "hold"),
+    mergedCount: c.mergedCount || 1, attempts: c.attempts || 0,
+    lastError: c.lastError || "", fullBodyHash: c.fullBodyHash || c.bodyHash || "",
+    enqueuedAt: c.enqueuedAt || c.ts || 0, updatedAt: c.updatedAt || c.ts || 0,
+    blockedReason: c.blockedReason || "", forceSend: !!c.forceSend,
+    nextRetryAt: c.nextRetryAt || 0, unknownResult: !!c.unknownResult,
+  }];
   return makeCandidate({
     kind: keep.kind,
     title: keep.kind === "card" && (a.kind === "card" && b.kind === "card")
       ? "提炼卡片 · " + localDayKey(Math.max(a.ts || 0, b.ts || 0)) : keep.title,
-    body: body.slice(0, 4000),
+    body,
     tags: [...(a.tags || []), ...(b.tags || [])],
     source: keep.source, ts: Math.max(a.ts || 0, b.ts || 0),
     reason,
     mergedCount: (a.mergedCount || 1) + (b.mergedCount || 1),
     attempts: Math.max(a.attempts || 0, b.attempts || 0),
+    lastError: a.lastError || b.lastError || "",
+    sourceKey: newestDiary ? newestDiary.sourceKey || "" : "",
+    sourceKeys: [...(a.sourceKeys || []), a.sourceKey, ...(b.sourceKeys || []), b.sourceKey].filter(Boolean),
+    componentHashes: [...(a.componentHashes || [a.hash]), ...(b.componentHashes || [b.hash])],
+    components: [...componentOf(a), ...componentOf(b)],
+    diaryId: newestDiary ? newestDiary.diaryId || "" : "",
+    diaryDate: newestDiary ? newestDiary.diaryDate || "" : "",
+    fullBodyHash: newestDiary ? newestDiary.fullBodyHash || "" : "",
+    enqueuedAt: Math.min(a.enqueuedAt || a.ts || Date.now(), b.enqueuedAt || b.ts || Date.now()),
+    updatedAt: Date.now(),
   });
 }
 function shouldMerge(a, b) {
-  if (localDayKey(a.ts) !== localDayKey(b.ts)) return false;
+  if (!a || !b || a.kind !== b.kind) return false;
   if (a.hash === b.hash) return true;
-  if (a.kind === "card" && b.kind === "card") return true;
-  if (a.kind === "diary" && b.kind === "diary") return true;
-  return textOverlap(a.title + "\n" + a.body, b.title + "\n" + b.body) >= 0.42;
+  if (a.blockedReason || b.blockedReason || a.forceSend || b.forceSend) return false;
+  if ((a.body || "").length + (b.body || "").length + 1 > 4000) return false;
+  if (a.kind === "diary")
+    return !!(a.sourceKey && a.sourceKey === b.sourceKey);
+  if (a.kind === "explicit" || a.kind === "emotion") return false;
+  if (localDayKey(a.ts) !== localDayKey(b.ts)) return false;
+  return a.kind === "card"
+    || textOverlap(a.title + "\n" + a.body, b.title + "\n" + b.body) >= 0.42;
 }
 function mergeQueueCandidates(queue) {
   const out = [];
@@ -234,7 +400,7 @@ function mergeQueueCandidates(queue) {
 }
 function countSentToday(ledger, now) {
   const today = localDayKey(now || Date.now());
-  return (ledger || []).filter(r => r.status === "sent" && localDayKey(r.ts) === today).length;
+  return (ledger || []).filter(r => r.status === "sent" && !r.mergedInto && localDayKey(r.ts) === today).length;
 }
 
 /* ---------- Ombre 备份解析（镜像只读） ---------- */
@@ -442,6 +608,7 @@ const api = {
   hashText, normalizeText, tokenSet, textOverlap, findNearDuplicate,
   KIND_LABEL, KIND_REASON, dedupeReason, makeCandidate, explicitCandidate, emotionScore, emotionHits,
   emotionCandidate, cardCandidate, diaryCandidate, ledgerStatus,
+  candidateLedgerState, unsentRemainder, pruneQueueAgainstLedger, ombreStatusText,
   localDayKey, mergeCandidates, shouldMerge, mergeQueueCandidates,
   countSentToday,
   parseFrontmatter, parseTags, parseOmbreText, stripSecrets, buildOpenExport,

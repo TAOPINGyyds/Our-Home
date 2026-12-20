@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v50"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v51"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -17,10 +17,12 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.remove(
    并在页面加载后补 NativeHome；两者任一存在即原生应用，避免注入时序漏判。 */
 function nativeBridge(){
   const nh = window.NativeHome;
-  if(nh && nh.isNative && typeof nh.notify === "function") return nh;
+  if(nh && nh.isNative && typeof nh.notify === "function")
+    return {...nh, kind: nh.kind || (window.NativeHomeBridge ? "minimal" : "capacitor"),
+      shareText: typeof nh.shareText === "function" ? nh.shareText : null};
   const b = window.NativeHomeBridge;
   if(b && typeof b.notify === "function")
-    return {isNative:true, notify:(t,body)=>b.notify(t, body),
+    return {isNative:true, kind:"minimal", shareText:null, notify:(t,body)=>b.notify(t, body),
       requestNotificationPermission: typeof b.requestNotificationPermission === "function"
         ? ()=>b.requestNotificationPermission() : null,
       notificationEnabled: typeof b.notificationEnabled === "function"
@@ -474,15 +476,38 @@ function outputFilesHTML(m){
   if(!files.length) return "";
   return `<div class="output-files">${files.map((f,i)=>fileChipHTML({name:f.name,type:"text/plain",kind:ChatCore.classifyAttachment(f.name,""),size:new Blob([f.content]).size,textContent:f.content}, `data-out-dl="${i}"`)).join("")}</div>`;
 }
-function downloadBlob(blob, name){
-  const url=URL.createObjectURL(blob); const a=document.createElement("a");
-  a.href=url; a.download=name||"文件"; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),4000); toast("已保存「"+(name||"文件")+"」");
+async function downloadBlob(blob, name){
+  const type = blob && blob.type || "";
+  if(/^(text\/|application\/(json|xml))/.test(type)
+      || (!type && /\.(txt|md|json|csv|log)$/i.test(name || ""))){
+    return shareOrDownload(name || "文件", await blob.text(), type);
+  }
+  if(exportEnvironment().inShell){
+    toast("应用内无法直接保存这个附件；若已云同步，可用浏览器打开网页版后再保存");
+    return {status:"failed", chars:0};
+  }
+  triggerBrowserDownload(blob, name || "文件");
+  toast("已开始下载「"+(name||"文件")+"」，请在下载列表确认");
+  return {status:"download-triggered", chars:0};
 }
-function downloadAttachment(a){
-  if(a.textContent!=null && !a.data){ downloadBlob(new Blob([a.textContent],{type:"text/plain;charset=utf-8"}), a.name); return; }
-  if(a.data){ const el=document.createElement("a"); el.href=a.data; el.download=a.name||"文件"; document.body.appendChild(el); el.click(); el.remove(); toast("已保存「"+(a.name||"文件")+"」"); return; }
+async function downloadAttachment(a){
+  if(a.textContent!=null && !a.data)
+    return shareOrDownload(a.name || "文件", String(a.textContent), "text/plain;charset=utf-8");
+  if(a.data){
+    if(exportEnvironment().inShell){
+      if(a.textContent!=null)
+        return shareOrDownload((a.name || "附件") + ".txt", String(a.textContent),
+          "text/plain;charset=utf-8");
+      toast("应用内无法直接保存这个附件；若已云同步，可用浏览器打开网页版后再保存");
+      return {status:"failed", chars:0};
+    }
+    const el=document.createElement("a"); el.href=a.data; el.download=a.name||"文件";
+    document.body.appendChild(el); el.click(); el.remove();
+    toast("已开始下载「"+(a.name||"文件")+"」，请在下载列表确认");
+    return {status:"download-triggered", chars:0};
+  }
   toast("这个文件没有可保存的内容");
+  return {status:"failed", chars:0};
 }
 /* 回复样子：日常短句拆小气泡 / 整段。只改显示，原文 m.text 不动。 */
 function bodyHTML(m){
@@ -612,16 +637,6 @@ function openMsgMenu(m){
   $$("#modalBody [data-menu]").forEach(b => b.onclick = () => {
     closeModal(); doMsgAction(b.dataset.menu, m);
   });
-}
-async function copyText(text){
-  try{ await navigator.clipboard.writeText(text); toast("已复制"); }
-  catch(_){
-    const ta = document.createElement("textarea");
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand("copy"); toast("已复制"); }
-    catch(__){ toast("复制失败，请长按手动选择"); }
-    ta.remove();
-  }
 }
 /* 消息被删/被改后，含它的记忆碎片作废，不让旧话留在记忆里 */
 async function supersedeChunksForMessages(ids, reason){
@@ -2097,12 +2112,19 @@ function editDiary(d){
     logActivity("action", "你"+(target?"改了":"写了")+(isLetter?"一封信":diaryDateLabel(date)+"的日记"),
       v.title ? "《"+v.title+"》" : date).catch(()=>{});
     if(!isLetter && S.ombreWriteDiary !== false){
-      const c = OC.diaryCandidate(v);
+      const c = OC.diaryCandidate(v, {previousBody: target ? target.body : ""});
       if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
     }
   };
   if(target) $("#dDel").onclick = async ()=>{
     if(!confirm("删除这一篇吗？")) return;
+    const queuedDiary = ombreQueue.filter(q=>q.diaryId===target.id || q.sourceKey==="diary:"+target.id);
+    if(queuedDiary.length){
+      await dropOmbreQueueItems(queuedDiary, "日记已删除");
+      ombreQueue = ombreQueue.filter(q=>!queuedDiary.includes(q));
+      for(const q of queuedDiary) await dbDel("ombreQueue", q.id);
+      renderOmbreStatus();
+    }
     diary=diary.filter(x=>x.id!==target.id); await dbDel("diary",target.id);
     closeModal(); renderDiary();
     logActivity("action","你删了一篇日记", date).catch(()=>{});
@@ -2116,7 +2138,7 @@ async function appendDiaryByYou(title, body){
   diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((a,b)=>b.ts-a.ts);
   await dbPut("diary", v); renderDiary();
   if(S.ombreWriteDiary !== false){
-    const c = OC.diaryCandidate(v);
+    const c = OC.diaryCandidate(v, {previousBody: existing ? existing.body : ""});
     if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
   }
   return v;
@@ -2381,10 +2403,57 @@ Ombre 的召回由网关每轮自动完成，这里绝不重复注入；
 原文碎片永不整块上传。 */
 let ombreQueue = [], ombreLedger = [], ombreMirror = [];
 let ombreStatus = ""; // 设置页里显示的最近状态
+function ombreLedgerRow(cand, status, extra){
+  return {hash:cand.hash, status, title:cand.title, ts:Date.now(),
+    sourceKey:cand.sourceKey || "", sourceKeys:cand.sourceKeys || [],
+    componentHashes:cand.componentHashes || [cand.hash],
+    diaryId:cand.diaryId || "", diaryDate:cand.diaryDate || "",
+    fullBodyHash:cand.fullBodyHash || cand.bodyHash || "", ...(extra || {})};
+}
+async function writeOmbreLedger(cand, status, extra){
+  const row = ombreLedgerRow(cand, status, extra);
+  const rows = [row];
+  for(const hash of cand.componentHashes || []){
+    if(hash === cand.hash) continue;
+    rows.push({...row, hash, mergedInto:cand.hash});
+  }
+  for(const r of rows){
+    ombreLedger = ombreLedger.filter(x=>x.hash!==r.hash);
+    ombreLedger.push(r);
+  }
+  await dbPutMany(rows.map(r=>["ombreLedger", r]));
+  return row;
+}
+async function dropOmbreQueueItems(items, note){
+  for(const item of items || []) await writeOmbreLedger(item, "dropped", {note:note || "用户删除"});
+}
+async function pruneOmbreQueueAgainstLedger(){
+  const result = OC.pruneQueueAgainstLedger(ombreQueue, ombreLedger);
+  const changedIds = new Set(result.queue.map(q=>q.id));
+  const removedIds = ombreQueue.filter(q=>!changedIds.has(q.id)).map(q=>q.id);
+  const remainderFromIds = new Set(result.remainders.map(r=>r.from.id));
+  if(!result.removed.length && !result.remainders.length && !result.blocked.length)
+    return result;
+  for(const id of [...removedIds, ...remainderFromIds]) await dbDel("ombreQueue", id);
+  ombreQueue = result.queue;
+  for(const item of ombreQueue) await dbPut("ombreQueue", item);
+  if(result.removed.length){
+    ombreStatus = `已移出 ${result.removed.length} 条此前已写回/已判定重复的队列条目，未再次发送。`
+      + (ombreQueue.length ? `剩余 ${ombreQueue.length} 条。` : "队列已清空。");
+    logActivity("system", "Ombre 队列去重",
+      result.removed.map(r=>r.cand.title).join("；")).catch(()=>{});
+  }
+  if(result.blocked.length)
+    ombreStatus = `有 ${result.blocked.length} 条合并条目含已写回部分，已暂停发送防重复，请展开队列核对。`;
+  renderOmbreStatus();
+  return result;
+}
 async function loadOmbre(){
   try{ ombreQueue = (await dbAll("ombreQueue")).sort((a,b)=>a.ts-b.ts); }catch(_){ ombreQueue = []; }
   try{ ombreLedger = await dbAll("ombreLedger"); }catch(_){ ombreLedger = []; }
   try{ ombreMirror = (await dbAll("ombreMirror")).sort((a,b)=>(b.ts||0)-(a.ts||0)); }catch(_){ ombreMirror = []; }
+  // 云同步 union 可能复活已发送条目；载入后先按 ledger 清理，绝不重发。
+  try{ await pruneOmbreQueueAgainstLedger(); }catch(_){}
 }
 /* 单一数据源：联动区字段为准；为空时回退 MCP 列表里的 Ombre 条目并补齐联动区，
    避免只在 MCP 那边配过时写回找不到地址、重试静默无反应。 */
@@ -2413,7 +2482,7 @@ function renderOmbreStatus(){
     ? `待写回 ${ombreQueue.length} 条` + (S.ombreAuto ? "（自动写回已开启）" : "（自动写回未开启）")
       + ` · 今日已写回 ${sentToday} 条`
     : `待写回队列为空 · 今日已写回 ${sentToday} 条`;
-  if(st) st.textContent = ombreStatus;
+  if(st) st.textContent = OC.ombreStatusText(ombreQueue, ombreStatus);
   const toggle = $("#ombreQueueToggle");
   if(toggle){
     toggle.textContent = ombreQueueOpen ? "收起待写回队列" : "查看待写回队列";
@@ -2426,6 +2495,7 @@ function renderOmbreStatus(){
     clearBtn.onclick = async ()=>{
       if(!confirm("清空待写回队列？队列中的条目将不再写回 Ombre，本机记录不受影响。")) return;
       const n = ombreQueue.length;
+      await dropOmbreQueueItems(ombreQueue, "用户清空队列");
       for(const item of ombreQueue) await dbDel("ombreQueue", item.id);
       ombreQueue = []; ombreQueueOpen = false; renderOmbreStatus();
       logActivity("action", "清空待写回队列", "共 " + n + " 条").catch(()=>{});
@@ -2449,8 +2519,11 @@ function renderOmbreStatus(){
           </div>
           <p class="queue-title">${esc(item.title || "无题")}</p>
           <p class="queue-body">${esc(preview)}${long ? "…" : ""}</p>
-          <p class="hint">触发原因：${esc(OC.dedupeReason(item.reason || OC.KIND_REASON[item.kind] || "自动写回"))}${item.mergedCount > 1 ? " · 已合并 " + item.mergedCount + " 条" : ""}</p>
-          <div class="row">${long ? `<button class="btn soft queue-expand" data-id="${esc(item.id)}">展开全文</button>` : ""}<button class="btn soft queue-del" data-id="${esc(item.id)}">删除此条</button></div>
+          <p class="hint">触发原因：${esc(OC.dedupeReason(item.reason || OC.KIND_REASON[item.kind] || "自动写回"))}${item.mergedCount > 1 ? " · 已合并 " + item.mergedCount + " 条" : ""}${item.attempts ? " · 已尝试 " + item.attempts + " 次" : ""}</p>
+          ${item.blockedReason ? `<p class="hint">${esc(item.blockedReason)}</p>` : ""}
+          ${item.lastError ? `<p class="hint">上次失败：${esc(item.lastError)}</p>` : ""}
+          ${OC.candidateLedgerState(item, ombreLedger).state === "revised-diary" ? `<p class="hint">这是已写回日记的修订版，发送前会加强查重，避免整篇重复。</p>` : ""}
+          <div class="row">${long ? `<button class="btn soft queue-expand" data-id="${esc(item.id)}">展开全文</button>` : ""}${item.blockedReason ? `<button class="btn soft queue-unblock" data-id="${esc(item.id)}">仍要发送</button>` : ""}<button class="btn soft queue-del" data-id="${esc(item.id)}">删除此条</button></div>
         </div>`;}).join("");
       list.querySelectorAll(".queue-expand").forEach(btn=>btn.onclick = ()=>{
         const item = ombreQueue.find(x=>x.id === btn.dataset.id);
@@ -2461,8 +2534,17 @@ function renderOmbreStatus(){
           : String(item.body || "").replace(/\s+/g, " ").slice(0, 160) + "…";
         btn.textContent = open ? "收起全文" : "展开全文";
       });
+      list.querySelectorAll(".queue-unblock").forEach(btn=>btn.onclick = async ()=>{
+        const item = ombreQueue.find(x=>x.id === btn.dataset.id);
+        if(!item) return;
+        item.blockedReason = ""; item.forceSend = true; item.nextRetryAt = 0; item.updatedAt = Date.now();
+        await dbPut("ombreQueue", item); renderOmbreStatus();
+        logActivity("action", "确认发送待确认写回条目", item.title).catch(()=>{});
+        processOmbreQueue(true, {onlyId:item.id}).catch(()=>{});
+      });
       list.querySelectorAll(".queue-del").forEach(btn=>btn.onclick = async ()=>{
         const item = ombreQueue.find(x=>x.id === btn.dataset.id);
+        if(item) await dropOmbreQueueItems([item], "用户删除条目");
         ombreQueue = ombreQueue.filter(x=>x.id !== btn.dataset.id);
         await dbDel("ombreQueue", btn.dataset.id);
         renderOmbreStatus();
@@ -2475,12 +2557,22 @@ function renderOmbreStatus(){
 /* 候选入队：先查本地记账和镜像，重复的不入队。返回诊断事件。 */
 async function enqueueOmbreCandidates(cands){
   const events = [];
-  for(const c of cands || []){
+  for(let c of cands || []){
     if(!c) continue;
-    const status = OC.ledgerStatus(c.hash, ombreLedger);
-    if(status){
-      events.push({title:c.title, reason: status === "sent" ? "以前写回过，跳过" : "Ombre 里已有近似的，跳过"});
+    const ledgerState = OC.candidateLedgerState(c, ombreLedger);
+    if(ledgerState.state === "sent" || ledgerState.state === "skipped-duplicate"){
+      events.push({title:c.title, reason: ledgerState.state === "sent" ? "以前写回过，跳过" : "Ombre 里已有近似的，跳过"});
       continue;
+    }
+    if(ledgerState.state === "revised-diary" && !c.blockedReason)
+      c = {...c, blockedReason:"旧版日记已写回 Ombre，修订版已暂停自动发送，避免整篇重复；确认后点「仍要发送」。"};
+    if(ledgerState.state === "partial"){
+      const remainder = OC.unsentRemainder(c, ombreLedger);
+      if(!remainder){
+        events.push({title:c.title, reason:"合并条目含已写回部分且无法拆分，未入队防重复"});
+        continue;
+      }
+      c = remainder;
     }
     if(ombreQueue.some(q=>q.hash===c.hash)){
       events.push({title:c.title, reason:"已在待写回队列中"});
@@ -2489,16 +2581,26 @@ async function enqueueOmbreCandidates(cands){
     const mirrorDup = OC.findNearDuplicate(c.title + "\n" + c.body,
       ombreMirror.map(m=>m.title + "\n" + m.body), 0.5);
     if(mirrorDup.dup){
-      const row = {hash:c.hash, status:"skipped-duplicate", title:c.title, ts:Date.now(), note:"镜像里已有近似内容"};
-      ombreLedger.push(row); await dbPut("ombreLedger", row);
+      await writeOmbreLedger(c, "skipped-duplicate", {note:"镜像里已有近似内容"});
       events.push({title:c.title, reason:"Ombre 镜像中已有近似内容，未重复入队"});
       continue;
     }
     // 同日同类/近似条目合并入队，避免同一话题攒出多条
     const mergeAt = ombreQueue.findIndex(q=>OC.shouldMerge(q, c));
     if(mergeAt >= 0){
-      const merged = OC.mergeCandidates(ombreQueue[mergeAt], c);
+      let merged = OC.mergeCandidates(ombreQueue[mergeAt], c);
+      const mergedState = OC.candidateLedgerState(merged, ombreLedger);
       await dbDel("ombreQueue", ombreQueue[mergeAt].id);
+      if(mergedState.state === "sent" || mergedState.state === "skipped-duplicate"){
+        ombreQueue.splice(mergeAt, 1);
+        events.push({title:c.title, reason:"合并后确认此前已写回，未重复入队"});
+        continue;
+      }
+      if(mergedState.state === "partial"){
+        const remainder = OC.unsentRemainder(merged, ombreLedger);
+        if(remainder) merged = remainder;
+        else merged = {...merged, blockedReason:"合并条目中已有部分写回 Ombre，为防重复整条暂停发送；请展开核对后手动删除或保留。"};
+      }
       ombreQueue[mergeAt] = merged;
       await dbPut("ombreQueue", merged);
       events.push({title:c.title, reason:"已与同日近似条目合并"});
@@ -2507,6 +2609,8 @@ async function enqueueOmbreCandidates(cands){
     ombreQueue.push(c); await dbPut("ombreQueue", c);
     events.push({title:c.title, reason: S.ombreAuto && S.ombreUrl ? "已加入待写回队列" : "已加入待写回队列，开启自动写回后发送"});
   }
+  if(ombreQueue.length && /队列已清空/.test(ombreStatus))
+    ombreStatus = `待写回 ${ombreQueue.length} 条，尚未清空。`;
   renderOmbreStatus();
   return events;
 }
@@ -2540,78 +2644,128 @@ function buildToolArgs(tool, cand){
   if(sourceKey) args[sourceKey] = "you-home";
   return args;
 }
-let ombreProcessing = false, ombreProcessingSince = 0;
+let ombreProcessPromise = null, ombreProcessRerun = false;
 /* 处理队列：先 breath_search 查近似，已有就不重复写；失败保留队列。 */
 /* 发送前合并存量队列：同日提炼卡片/日记/近似条目并为一条，结果记入动向 */
 async function compactOmbreQueue(){
+  await pruneOmbreQueueAgainstLedger();
   const before = ombreQueue.length;
   const {queue, removed} = OC.mergeQueueCandidates(ombreQueue);
   if(!removed) return 0;
   for(const item of ombreQueue) await dbDel("ombreQueue", item.id);
   ombreQueue = queue;
   for(const item of ombreQueue) await dbPut("ombreQueue", item);
+  await pruneOmbreQueueAgainstLedger();
   renderOmbreStatus();
   logActivity("system", "待写回队列合并",
     `合并前 ${before} 条，合并后 ${ombreQueue.length} 条`).catch(()=>{});
   return removed;
 }
-async function processOmbreQueue(manual){
+async function processOmbreQueueOnce(manual, opts){
+  opts = opts || {};
   // 手动重试永不静默：没配地址、队列为空、正在发送都明说原因并记动向
   const bail = msg => {
     ombreStatus = msg; renderOmbreStatus();
     if(manual) logActivity("system", "Ombre 写回重试", msg).catch(()=>{});
     return [];
   };
-  if(ombreProcessing && Date.now() - ombreProcessingSince < 60000) return bail("正在发送中，请稍候。");
-  ombreProcessing = false; // 上次发送挂住超过一分钟视为已死，不再挡住重试
   const server = ombreServer();
   if(!server) return bail("尚未配置 Ombre 地址：在「记忆设置 · Ombre 联动」填写，或在「API 设置 · MCP 服务器」添加 Ombre，两处同一份配置。队列保留，未丢失。");
-  if(!ombreQueue.length) return bail("待写回队列为空，没有需要发送的条目。");
+  if(!ombreQueue.length){
+    localStorage.setItem("you-home-ombre-v51-reconciled", "1");
+    return bail("待写回队列为空，没有需要发送的条目。");
+  }
   if(!S.ombreAuto && !manual) return [];
   if(manual) ombreStatus = "发送中…";
-  ombreProcessing = true; ombreProcessingSince = Date.now();
   const events = [];
   try{
+    await pruneOmbreQueueAgainstLedger();
+    if(opts.confirmQueue) localStorage.setItem("you-home-ombre-v51-reconciled", "1");
+    else if(!opts.onlyId && ombreQueue.length && !localStorage.getItem("you-home-ombre-v51-reconciled")){
+      const blocked = ombreQueue.filter(q=>q.blockedReason).length;
+      ombreStatus = `升级后已先清理已写回条目，剩余 ${ombreQueue.length} 条`
+        + (blocked ? `，其中 ${blocked} 条待确认` : "")
+        + "；自动发送已暂停，请展开队列核对后再点重试。";
+      renderOmbreStatus();
+      return events;
+    }
     await compactOmbreQueue();
+    if(!ombreQueue.length){
+      localStorage.setItem("you-home-ombre-v51-reconciled", "1");
+      ombreStatus = "已写回条目已从队列移出，未再次发送。队列已清空。";
+      return events;
+    }
     const tools = await ombreTools(server);
     const byName = Object.fromEntries(tools.map(t=>[t.name, t]));
     for(const cand of [...ombreQueue]){
+      if(opts.onlyId && cand.id !== opts.onlyId) continue;
       try{
+        const ledgerState = OC.candidateLedgerState(cand, ombreLedger);
+        if(ledgerState.state === "sent" || ledgerState.state === "skipped-duplicate"){
+          ombreQueue = ombreQueue.filter(q=>q.id!==cand.id);
+          await dbDel("ombreQueue", cand.id);
+          events.push({title:cand.title, reason:"此前已写回，已移出队列未重发"});
+          continue;
+        }
+        if(!cand.forceSend && (ledgerState.state === "partial" || cand.blockedReason)){
+          events.push({title:cand.title, reason:"待确认，已暂停发送防重复"});
+          continue;
+        }
+        if(!manual && cand.nextRetryAt && cand.nextRetryAt > Date.now()){
+          events.push({title:cand.title, reason:"失败退避中，稍后自动重试"});
+          continue;
+        }
         if(byName.breath_search){
           const found = await mcpCall(server, "tools/call",
-            {name:"breath_search", arguments:{query:(cand.title + " " + cand.body).slice(0, 200)}});
+            {name:"breath_search", arguments:{query:((cand.sourceMark || "") + " " + cand.title + " " + cand.body).slice(0, 200)}});
+          if(!found || found.isError) throw new Error(mcpResultText(found) || "breath_search 返回为空");
           const foundText = mcpResultText(found);
           // 搜回来的整段文本按段落切开逐段比，避免整段稀释重叠度
           const segments = foundText.split(/\n{2,}|^[-*]\s+/m).filter(x=>x.trim().length > 8);
           const dup = OC.findNearDuplicate(cand.title + "\n" + cand.body,
             segments.length ? segments : [foundText], 0.5);
-          if(dup.dup){
-            const row = {hash:cand.hash, status:"skipped-duplicate", title:cand.title,
-              ts:Date.now(), note:"breath_search 查到近似内容"};
-            ombreLedger.push(row); await dbPut("ombreLedger", row);
+          if(dup.dup && !cand.forceSend){
+            await writeOmbreLedger(cand, "skipped-duplicate", {note:"breath_search 查到近似内容"});
             ombreQueue = ombreQueue.filter(q=>q.hash!==cand.hash);
             await dbDel("ombreQueue", cand.id);
             events.push({title:cand.title, reason:"Ombre 里已有近似的，跳过没重复写"});
             continue;
           }
         }
-        const tool = byName[cand.tool] || byName.hold;
-        if(!tool) throw new Error("Ombre 上没找到 " + cand.tool + " 工具");
+        if(!byName.breath_search)
+          events.push({title:cand.title, reason:"未找到 breath_search，本次仅靠本地 ledger 查重"});
+        const tool = cand.kind === "diary" ? byName.grow : (byName[cand.tool] || byName.hold);
+        if(!tool) throw new Error("Ombre 上没找到 " + (cand.kind === "diary" ? "grow" : cand.tool) + " 工具，未降级发送");
         const r = await mcpCall(server, "tools/call",
           {name:tool.name, arguments:buildToolArgs(tool, cand)});
-        const row = {hash:cand.hash, status:"sent", title:cand.title, ts:Date.now(),
-          tool:tool.name, result:mcpResultText(r).slice(0, 300)};
-        ombreLedger.push(row); await dbPut("ombreLedger", row);
+        if(!r || r.isError || (!mcpResultText(r).trim() && !r.structuredContent))
+          throw new Error(mcpResultText(r) || (tool.name + " 返回为空，未记为成功"));
+        await writeOmbreLedger(cand, "sent",
+          {tool:tool.name, result:mcpResultText(r).slice(0, 300)});
         ombreQueue = ombreQueue.filter(q=>q.hash!==cand.hash);
         await dbDel("ombreQueue", cand.id);
         events.push({title:cand.title, reason:"已写回 Ombre（" + tool.name + "）"});
       }catch(e){
         cand.attempts = (cand.attempts || 0) + 1;
         cand.lastError = ombreFriendlyError(e);
+        cand.updatedAt = Date.now();
+        cand.nextRetryAt = Date.now() + Math.min(3600000, 60000 * Math.pow(2, cand.attempts - 1));
+        if(/timeout|timed out|abort/i.test(String(e && e.message || e))){
+          cand.unknownResult = true;
+          cand.lastError += "上次发送结果未知，下次会先查重再决定是否重发。";
+        }
+        if(cand.attempts >= 5){
+          cand.forceSend = false;
+          cand.blockedReason = "多次发送失败，已暂停自动重试；请核对原因后点「仍要发送」。";
+        }
         await dbPut("ombreQueue", cand);
         ombreStatus = cand.lastError;
         events.push({title:cand.title, reason:"这次没写成，留在队列里下次重试"});
-        break; // 连不上就别一条条撞了
+        if(/fetch|network|timeout|timed out|401|403|unauthorized|forbidden/i.test(String(e && e.message || e))){
+          const waiting = ombreQueue.filter(q=>q.id!==cand.id).length;
+          if(waiting) events.push({title:"其余条目", reason:`还有 ${waiting} 条排队等待，未发送`});
+          break; // 连接类错误别一条条撞；其余条目状态已在队列可见
+        }
       }
     }
     if(events.some(e=>e.reason.startsWith("已写回")))
@@ -2619,18 +2773,37 @@ async function processOmbreQueue(manual){
         + (ombreQueue.length ? "。剩余 " + ombreQueue.length + " 条留待后续发送。" : "。队列已清空。");
     else if(events.length && !ombreQueue.length)
       ombreStatus = "处理完成：" + events.map(e=>e.reason).join("；") + "。队列已清空。";
+    else if(ombreQueue.length)
+      ombreStatus = `剩余 ${ombreQueue.length} 条待写回`
+        + (ombreQueue.some(q=>q.blockedReason) ? "，含待确认条目，请展开队列核对" : "，失败原因见队列条目")
+        + "。";
     else if(manual && !events.length)
       ombreStatus = "本次没有发送任何条目，队列保留 " + ombreQueue.length + " 条。";
   }catch(e){
     ombreStatus = ombreFriendlyError(e);
     if(manual) toast(ombreStatus);
   }finally{
-    ombreProcessing = false;
     renderOmbreStatus();
   }
   for(const e of events) logActivity("system", "记忆写回 Ombre", e.title+"："+e.reason).catch(()=>{});
   if(!events.length && manual) logActivity("system", "Ombre 写回重试", ombreStatus || "没有可写的").catch(()=>{});
   return events;
+}
+async function processOmbreQueue(manual, opts){
+  if(ombreProcessPromise){
+    ombreProcessRerun = true;
+    return ombreProcessPromise;
+  }
+  ombreProcessPromise = (async ()=>{
+    let events = await processOmbreQueueOnce(manual, opts);
+    while(ombreProcessRerun){
+      ombreProcessRerun = false;
+      events = await processOmbreQueueOnce(manual, opts);
+    }
+    return events;
+  })();
+  try{ return await ombreProcessPromise; }
+  finally{ ombreProcessPromise = null; }
 }
 async function testOmbreConnection(){
   const server = ombreServer();
@@ -2791,39 +2964,253 @@ function recordContextLog(payload, beforeIdx, kind){
   }).catch(()=>{});
   return contextLogChain;
 }
-/* 导出：优先系统分享（APK 里下载常失败），失败回退下载，再失败明说 */
-async function shareOrDownload(name, text, type){
-  const blob = new Blob([text], {type: type || "text/plain;charset=utf-8"});
+/* ---------- 导出（v51） ----------
+   APK WebView 接不住 Blob 下载且 click 不抛错，旧逻辑会假报已导出。
+   路由决策在 ChatCore.planExportRoute：原生分享/文件分享/文本分享/
+   复制/选择弹层分层，下载只在明确浏览器环境尝试且只报“已开始下载”。
+   用户取消分享立即停止，不再自动复制或弹层。 */
+let exportInFlight = false;
+let exportModalCleanup = null;
+function exportEnvironment(){
+  const bridge = nativeBridge();
+  const classified = ChatCore.classifyExportEnvironment({
+    bridgeKind: bridge ? (bridge.kind || "minimal") : "",
+    userAgent: navigator.userAgent || "",
+    finePointer: !!(window.matchMedia && window.matchMedia("(pointer:fine)").matches),
+    innerWidth: window.innerWidth || 0});
+  return {bridge, ...classified,
+    hasNativeShare: !!(bridge && typeof bridge.shareText === "function")};
+}
+function triggerBrowserDownload(blob, name){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name || "文件";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 4000);
+}
+function downloadFile(name, text, type){
+  triggerBrowserDownload(new Blob([text], {type:type || "text/plain;charset=utf-8"}), name);
+}
+async function copyText(text, okMsg, opts){
+  const silent = !!(opts && opts.silent);
+  const value = String(text ?? "");
   try{
-    const file = new File([blob], name, {type: blob.type});
-    if(navigator.canShare && navigator.canShare({files:[file]})){
-      await navigator.share({files:[file], title:name});
-      toast("已通过系统分享导出");
-      return true;
-    }
-  }catch(e){
-    if(e && e.name === "AbortError"){ toast("已取消分享"); return false; }
-  }
-  try{
-    downloadFile(name, text, blob.type);
-    toast("已导出；若未见下载提示，改用复制按钮");
+    if(!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("clipboard unavailable");
+    await navigator.clipboard.writeText(value);
+    if(!silent) toast(okMsg || "已复制");
     return true;
   }catch(_){
-    toast("导出失败，请用复制按钮把内容粘贴发送");
-    return false;
+    if(ChatCore.exportByteLength(value) > ChatCore.EXPORT_LIMITS.copyBytes){
+      if(!silent) toast("复制失败，内容过长，请分段复制");
+      return false;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus(); ta.select(); ta.setSelectionRange(0, value.length);
+    let ok = false;
+    try{ ok = document.execCommand("copy") === true; }catch(__){}
+    ta.value = ""; ta.remove();
+    if(!silent) toast(ok ? (okMsg || "已复制") : "复制失败，请长按文本手动复制");
+    return ok;
   }
 }
-async function copyText(text, okMsg){
-  try{ await navigator.clipboard.writeText(text); toast(okMsg || "已复制"); return true; }
-  catch(_){
-    const ta = document.createElement("textarea");
-    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    let ok = false;
-    try{ ok = document.execCommand("copy"); }catch(_){}
-    ta.remove();
-    toast(ok ? (okMsg || "已复制") : "复制失败，请长按文本手动复制");
-    return ok;
+function clearExportModal(){
+  if(exportModalCleanup){ try{ exportModalCleanup(); }catch(_){} exportModalCleanup = null; }
+}
+function openExportModal(name, text, type, opts){
+  const value = String(text ?? "");
+  const chars = value.length;
+  const bytes = ChatCore.exportByteLength(value);
+  const env = exportEnvironment();
+  const plan = ChatCore.planExportRoute({chars, bytes, ...env});
+  const segments = bytes > ChatCore.EXPORT_LIMITS.copyBytes
+    ? ChatCore.splitExportText(value, ChatCore.EXPORT_LIMITS.segmentBytes) : [];
+  const onBack = opts && opts.onBack;
+  clearExportModal();
+  showModal(`<h3>导出内容</h3>
+    <p class="hint">${esc(name)} · ${chars.toLocaleString()} 字 · ${ChatCore.formatBytes(bytes)}。
+    内容可能含完整对话与记忆原文，请勿随意分享。粘贴或保存后请核对字数与结尾，确认完整再使用；复制后建议粘贴保存并清理剪贴板。</p>
+    ${segments.length ? `<p class="hint">内容较大，一次复制或分享可能被系统截断。请按顺序逐段复制、逐段粘贴，共 ${segments.length} 段；每段粘贴后再复制下一段。原始上下文不进云同步，浏览器里没有这条记录时不能靠网页版导出。</p>` : ""}
+    ${plan.canRenderModal ? "" : `<p class="hint">内容超过 ${ChatCore.EXPORT_LIMITS.modalChars.toLocaleString()} 字，为避免卡顿不在此渲染全文；请用下方分段复制。</p>`}
+    <div class="row">
+      ${onBack ? `<button class="btn soft" id="exportBackBtn">返回</button>` : ""}
+      ${segments.length ? "" : `<button class="btn soft" id="exportCopyBtn">复制全文</button>`}
+      ${plan.canTextShare && (env.hasNativeShare || navigator.share)
+        ? `<button class="btn soft" id="exportShareBtn">分享文本</button>` : ""}
+      ${plan.canRenderModal ? `<button class="btn soft" id="exportSelectBtn">全选</button>` : ""}
+      ${plan.inShell ? "" : `<button class="btn soft" id="exportDownloadBtn">下载文件</button>`}
+    </div>
+    <div id="exportSegmentWrap" class="row"></div>
+    <div id="exportTextWrap"></div>`);
+  const wrap = $("#exportTextWrap");
+  const segmentWrap = $("#exportSegmentWrap");
+  let ta = null;
+  if(plan.canRenderModal){
+    ta = document.createElement("textarea");
+    ta.readOnly = true;
+    ta.value = value; // DOM 属性赋值，正文不进 innerHTML
+    ta.rows = 14;
+    ta.style.width = "100%"; ta.style.boxSizing = "border-box";
+    ta.style.fontFamily = "monospace"; ta.style.fontSize = "12px";
+    wrap.appendChild(ta);
+  }
+  exportModalCleanup = ()=>{ if(ta) ta.value = ""; if(wrap) wrap.replaceChildren();
+    if(segmentWrap) segmentWrap.replaceChildren(); };
+  let modalBusy = false;
+  const withModalGuard = async (btn, fn)=>{
+    if(modalBusy) return;
+    modalBusy = true;
+    const buttons = [...document.querySelectorAll("#modalBody button")];
+    buttons.forEach(b=>b.disabled = true);
+    try{ await fn(); }
+    finally{ modalBusy = false; buttons.forEach(b=>{ if(b.isConnected) b.disabled = false; }); }
+  };
+  segments.forEach((segment, i)=>{
+    const btn = document.createElement("button");
+    btn.className = "btn soft";
+    btn.textContent = `复制第 ${i+1}/${segments.length} 段`;
+    btn.onclick = ()=>withModalGuard(btn, async ()=>{
+      const ok = await copyText(segment, "", {silent:true});
+      if(ok){
+        btn.textContent = `第 ${i+1}/${segments.length} 段已复制`;
+        toast(`第 ${i+1}/${segments.length} 段已复制（${segment.length.toLocaleString()} 字），请先粘贴再复制下一段`);
+      }else toast(`第 ${i+1} 段复制失败，请点「查看第 ${i+1} 段」长按手动复制`);
+    });
+    segmentWrap.appendChild(btn);
+    const viewBtn = document.createElement("button");
+    viewBtn.className = "btn soft";
+    viewBtn.textContent = `查看第 ${i+1} 段`;
+    viewBtn.onclick = ()=>{
+      let segTa = $("#exportSegmentText");
+      if(!segTa){
+        segTa = document.createElement("textarea");
+        segTa.id = "exportSegmentText"; segTa.readOnly = true; segTa.rows = 10;
+        segTa.style.width = "100%"; segTa.style.boxSizing = "border-box";
+        segTa.style.fontFamily = "monospace"; segTa.style.fontSize = "12px";
+        wrap.appendChild(segTa);
+      }
+      segTa.value = segment;
+      segTa.focus(); segTa.select(); segTa.setSelectionRange(0, segment.length);
+      toast(`已全选第 ${i+1}/${segments.length} 段，可长按手动复制`);
+    };
+    segmentWrap.appendChild(viewBtn);
+  });
+  const backBtn = $("#exportBackBtn");
+  if(backBtn) backBtn.onclick = ()=>{ clearExportModal(); onBack(); };
+  const copyBtn = $("#exportCopyBtn");
+  if(copyBtn) copyBtn.onclick = ()=>withModalGuard(copyBtn, async ()=>{
+    const ok = await copyText(value, "", {silent:true});
+    toast(ok ? `已复制全文（${chars.toLocaleString()} 字，含完整对话/记忆），可粘贴发送或保存；粘贴后核对结尾并清理剪贴板`
+             : (ta ? "复制失败，请点全选后长按手动复制" : "复制失败，请用分段复制"));
+  });
+  const shareBtn = $("#exportShareBtn");
+  if(shareBtn) shareBtn.onclick = ()=>withModalGuard(shareBtn, async ()=>{
+    try{
+      const currentEnv = exportEnvironment();
+      if(currentEnv.hasNativeShare) await currentEnv.bridge.shareText(name, value);
+      else await navigator.share({title:name, text:value});
+      toast(`已交给系统分享（${chars.toLocaleString()} 字），请确认对方收到完整内容`);
+    }catch(e){
+      if(ChatCore.isShareCancelled(e)) toast("已取消分享");
+      else toast("文本分享失败，可改用复制全文");
+    }
+  });
+  const selectBtn = $("#exportSelectBtn");
+  if(selectBtn && ta) selectBtn.onclick = ()=>{
+    ta.focus(); ta.select(); ta.setSelectionRange(0, value.length);
+    toast(`已全选 ${chars.toLocaleString()} 字，请长按复制`);
+  };
+  const downloadBtn = $("#exportDownloadBtn");
+  if(downloadBtn) downloadBtn.onclick = ()=>{
+    try{
+      downloadFile(name, value, type);
+      toast(`已开始下载「${name}」，请在下载列表确认`);
+    }catch(_){ toast("下载未能开始，可改用复制全文"); }
+  };
+  return {status:"modal", chars};
+}
+async function copyExportText(name, text, type, opts){
+  const value = String(text ?? "");
+  if(ChatCore.exportByteLength(value) <= ChatCore.EXPORT_LIMITS.copyBytes){
+    const ok = await copyText(value, "", {silent:true});
+    if(ok){
+      toast(`已复制全文（${value.length.toLocaleString()} 字，含完整对话/记忆），可粘贴发送或保存；粘贴后核对结尾并清理剪贴板`);
+      return {status:"copied", chars:value.length};
+    }
+  }
+  return openExportModal(name, value, type, opts);
+}
+async function shareOrDownload(name, text, type, opts){
+  const value = String(text ?? "");
+  const chars = value.length;
+  const bytes = ChatCore.exportByteLength(value);
+  if(exportInFlight){ toast("正在处理上一次导出，请稍候"); return {status:"failed", chars}; }
+  exportInFlight = true;
+  try{
+    const env = exportEnvironment();
+    let canShareFiles = false, canShareText = false, file = null;
+    if(!env.inShell && !env.preferDownload && navigator.share){
+      const types = [type || "text/plain;charset=utf-8"];
+      if(!/^text\/plain/.test(types[0])) types.push("text/plain;charset=utf-8");
+      for(const t of types){
+        try{
+          const candidate = new File([value], name, {type:t});
+          const payload = {files:[candidate], title:name};
+          if(navigator.canShare && navigator.canShare(payload)){
+            file = candidate; canShareFiles = true; break;
+          }
+        }catch(_){}
+      }
+      if(!canShareFiles && bytes <= ChatCore.EXPORT_LIMITS.textShareBytes){
+        try{ canShareText = !navigator.canShare || navigator.canShare({title:name, text:value}); }
+        catch(_){ canShareText = false; }
+      }
+    }
+    const plan = ChatCore.planExportRoute({chars, bytes, ...env, canShareFiles, canShareText});
+    if(plan.route === "native-share"){
+      try{
+        await env.bridge.shareText(name, value);
+        toast(`已交给系统分享（${chars.toLocaleString()} 字），请确认对方收到完整内容`);
+        return {status:"shared", chars};
+      }catch(e){
+        if(ChatCore.isShareCancelled(e)){ toast("已取消分享"); return {status:"cancelled", chars}; }
+      }
+    }else if(plan.route === "file-share" && file){
+      try{
+        await navigator.share({files:[file], title:name});
+        toast(`已交给系统分享（${chars.toLocaleString()} 字），请确认对方收到完整文件`);
+        return {status:"shared", chars};
+      }catch(e){
+        if(ChatCore.isShareCancelled(e)){ toast("已取消分享"); return {status:"cancelled", chars}; }
+      }
+    }else if(plan.route === "text-share"){
+      try{
+        await navigator.share({title:name, text:value});
+        toast(`已交给系统分享（${chars.toLocaleString()} 字），请确认对方收到完整内容`);
+        return {status:"shared", chars};
+      }catch(e){
+        if(ChatCore.isShareCancelled(e)){ toast("已取消分享"); return {status:"cancelled", chars}; }
+      }
+    }else if(plan.route === "download"){
+      try{
+        downloadFile(name, value, type);
+        toast(`已开始下载「${name}」，请在下载列表确认`);
+        return {status:"download-triggered", chars};
+      }catch(_){ /* 落到复制/弹层 */ }
+    }
+    if(plan.canAutoCopy){
+      const ok = await copyText(value, "", {silent:true});
+      if(ok){
+        toast(`已复制全文（${chars.toLocaleString()} 字，含完整对话/记忆），可粘贴发送或保存；粘贴后核对结尾并清理剪贴板`);
+        return {status:"copied", chars};
+      }
+    }
+    return openExportModal(name, value, type, opts);
+  }finally{
+    exportInFlight = false;
   }
 }
 async function openContextInspector(){
@@ -2859,35 +3246,53 @@ async function openContextInspector(){
         <span class="tag-chip">估算 ${sum.estTokens} token</span></div>
         <div class="row"><button class="btn soft" data-ctx-view="${i}">查看分段</button>
         <button class="btn soft" data-ctx-copy="${i}">复制 JSON</button>
+        <button class="btn soft" data-ctx-copy-md="${i}">复制 Markdown</button>
         <button class="btn soft" data-ctx-export="${i}">导出 Markdown</button></div></div>`;
     }).join("")}</div>`);
   const body = $("#modalBody");
-  body.querySelectorAll("[data-ctx-copy]").forEach(b=>b.onclick=()=>
-    copyText(JSON.stringify(logs[Number(b.dataset.ctxCopy)].payload, null, 2), "整轮 JSON 已复制"));
+  body.querySelectorAll("[data-ctx-copy]").forEach(b=>b.onclick=()=>{
+    const r = logs[Number(b.dataset.ctxCopy)];
+    copyExportText("原始上下文.json", JSON.stringify(r.payload, null, 2),
+      "application/json", {onBack:openContextInspector});
+  });
+  body.querySelectorAll("[data-ctx-copy-md]").forEach(b=>b.onclick=()=>{
+    const r = logs[Number(b.dataset.ctxCopyMd)];
+    copyExportText("原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md",
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8",
+      {onBack:openContextInspector});
+  });
   body.querySelectorAll("[data-ctx-export]").forEach(b=>b.onclick=()=>{
     const r = logs[Number(b.dataset.ctxExport)];
     shareOrDownload("原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md",
-      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8");
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8",
+      {onBack:openContextInspector});
   });
-  body.querySelectorAll("[data-ctx-view]").forEach(b=>b.onclick=()=>{
-    const r = logs[Number(b.dataset.ctxView)];
+  const openDetail = r=>{
     const sum = ChatCore.summarizePayload(r.payload);
     showModal(`<h3>原始上下文 · ${esc(r.timeLabel || "")}</h3>
       <p class="hint">${esc(ChatCore.inspectorKindLabel(r, sum))} · 模型 ${esc(r.model || "未记录")} · 总 ${sum.totalChars} 字 · 估算 ${sum.estTokens} token · 背景注入 ${sum.bgChars} 字 · 对话历史 ${sum.history.length} 条 ${sum.histChars} 字${sum.firstHistoryStamp ? " · 首条 " + esc(sum.firstHistoryStamp) + "（窗口首条不代表上次见面）" : ""}${sum.lastHistoryStamp ? " · 末条 " + esc(sum.lastHistoryStamp) : ""}。导出含完整对话与记忆原文，请勿随意分享。</p>
       <div class="row"><button class="btn soft" id="ctxBackBtn">返回列表</button>
       <button class="btn soft" id="ctxCopyBtn">复制 JSON</button>
+      <button class="btn soft" id="ctxCopyMdBtn">复制 Markdown</button>
       <button class="btn soft" id="ctxExportBtn">导出 Markdown</button></div>
       ${sum.blocks.map(blk=>`<details class="item"><summary>【${esc(blk.title)}】· ${blk.chars} 字</summary>
         <p style="white-space:pre-wrap;word-break:break-word">${esc(blk.text)}</p></details>`).join("")}
       <h4>对话历史（${sum.history.length} 条）</h4>
       ${sum.history.map(h=>`<details class="item"><summary>${esc(h.role)} · ${h.chars} 字</summary>
         <p style="white-space:pre-wrap;word-break:break-word">${esc(h.text)}</p></details>`).join("")}`);
+    const fileName = "原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md";
     $("#ctxBackBtn").onclick = openContextInspector;
-    $("#ctxCopyBtn").onclick = ()=>copyText(JSON.stringify(r.payload, null, 2), "整轮 JSON 已复制");
-    $("#ctxExportBtn").onclick = ()=>shareOrDownload(
-      "原始上下文-" + (r.timeLabel || "").replace(/[^0-9]/g, "") + ".md",
-      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8");
-  });
+    $("#ctxCopyBtn").onclick = ()=>copyExportText("原始上下文.json",
+      JSON.stringify(r.payload, null, 2), "application/json", {onBack:()=>openDetail(r)});
+    $("#ctxCopyMdBtn").onclick = ()=>copyExportText(fileName,
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8",
+      {onBack:()=>openDetail(r)});
+    $("#ctxExportBtn").onclick = ()=>shareOrDownload(fileName,
+      ChatCore.inspectorToMarkdown(r), "text/markdown;charset=utf-8",
+      {onBack:()=>openDetail(r)});
+  };
+  body.querySelectorAll("[data-ctx-view]").forEach(b=>b.onclick=()=>
+    openDetail(logs[Number(b.dataset.ctxView)]));
 }
 
 /* ---------- 备份 ---------- */
@@ -2899,12 +3304,6 @@ $("#exportBtn").onclick = async ()=>{
               mcpServers:S.mcpServers.map(s=>({...s, token:"", headers:""}))}};
   await shareOrDownload("you-home-backup.json", JSON.stringify(data,null,2), "application/json");
 };
-function downloadFile(name, text, type){
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text],{type}));
-  a.download = name; a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
-}
 function openExportData(){
   return OC.buildOpenExport({messages, memories, diary, chunks, dreamLogs,
     persona, memState, ombreLedger, ombreMirror,
@@ -2964,16 +3363,19 @@ $("#clearBtn").onclick = async ()=>{
 let modalCloseTimer = null;
 function showModal(html){
   if(modalCloseTimer){ clearTimeout(modalCloseTimer); modalCloseTimer = null; }
+  clearExportModal(); // 导出正文不残留在被替换的弹层 DOM 里
   $("#modalBody").innerHTML = html;
   const m = $("#modal"); m.classList.remove("hidden","closing");
   $("#modalCard").style.transform = "";
 }
 function closeModal(){
   const m = $("#modal"); if(m.classList.contains("hidden")) return;
+  clearExportModal();
   $("#modalCard").style.transform = "";
   m.classList.add("closing");
   if(modalCloseTimer) clearTimeout(modalCloseTimer);
   modalCloseTimer = setTimeout(()=>{ modalCloseTimer = null; m.classList.add("hidden"); m.classList.remove("closing");
+    $("#modalBody").replaceChildren(); // 敏感弹层内容关闭后不留在 DOM
     $("#modalCard").style.transform = ""; }, 190);
 }
 /* 抓着弹层顶部往下滑就能关，像原生 sheet */
@@ -3528,7 +3930,7 @@ async function onOmbreToggle(key, el){
   if(key==="ombreAuto" && el.checked){
     if(!ombreServer()) toast("自动写回已开启，但尚未配置 Ombre 地址，填写后将自动发送队列");
     else if(ombreQueue.length){
-      const events = await processOmbreQueue(true).catch(e=>{ ombreStatus = ombreFriendlyError(e); return []; });
+      const events = await processOmbreQueue(false).catch(e=>{ ombreStatus = ombreFriendlyError(e); return []; });
       toast(events.length ? events.map(e=>e.reason).join("；") : (ombreStatus || "发送完成"));
       renderOmbreStatus();
     }
@@ -3541,7 +3943,7 @@ async function onOmbreRetry(btn){
   if(btn){ btn.disabled = true; btn.textContent = "发送中…"; }
   toast("正在发送待写回队列…");
   try{
-    const events = await processOmbreQueue(true);
+    const events = await processOmbreQueue(true, {confirmQueue:true});
     toast(events.length ? events.map(e=>e.reason).join("；")
       : (ombreStatus && !ombreStatus.startsWith("发送中") ? ombreStatus : "发送完成，队列状态见上方提示"));
   }catch(e){ ombreStatus = ombreFriendlyError(e); toast(ombreStatus); }
@@ -4065,6 +4467,10 @@ const v = existing ? {...existing, kind:"diary", date:day, title:String(a[1]||""
   : {id:"diary-"+day, kind:"diary", date:day, title:String(a[1]||"").slice(0,60), body:body.trim(), note:"", ts:Date.now(), updatedAt:Date.now(), byYou:true};
 diary = [v, ...diary.filter(x=>x.id!==v.id)].sort((x,y)=>y.ts-x.ts);
 await dbPut("diary", v); renderDiary();
+if(S.ombreWriteDiary !== false){
+  const c = OC.diaryCandidate(v, {previousBody: existing ? existing.body : ""});
+  if(c) enqueueOmbreCandidates([c]).then(()=>processOmbreQueue(false)).catch(()=>{});
+}
 return {title:you+"改了"+day+"的日记", detail:(v.title?"《"+v.title+"》 · ":"")+body.slice(0,60),
 line:you+"改了"+day+"的日记"+(v.title?"《"+v.title+"》":"")+"，在日记页。", detailFull:body.slice(0,600)};
 }
@@ -4680,6 +5086,7 @@ async function syncNow(manual){
     const remote = got.snapshot ? got.snapshot.data : {};
     const {data, stats} = CloudCore.mergeSnapshot(localSnapshotState(), remote);
     await applySnapshotData(data);
+    if(S.ombreAuto && ombreQueue.length) processOmbreQueue(false).catch(()=>{});
     const put = await fetch("/api/sync", {method:"PUT", credentials:"same-origin",
       headers:{"content-type":"application/json"},
       body: JSON.stringify({deviceId: localStorage.getItem("you-home-device") || "", data: CloudCore.buildSnapshot(localSnapshotState())})});

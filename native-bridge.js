@@ -7,10 +7,16 @@
   var P = Cap.Plugins || {};
   window.NativeHome = {
     isNative: true,
+    kind: "capacitor",
     notify: function(title, body){
       if(P.KeepAlive) return P.KeepAlive.notify({title:title||"幽", body:body||""});
       return Promise.resolve();
-    }
+    },
+    /* 复用已打包的 Capacitor Share 插件；极简壳没有此能力时不暴露，
+       app.js 会走复制/选择弹层，绝不退回 WebView Blob 下载。 */
+    shareText: P.Share && P.Share.share ? function(title, text){
+      return P.Share.share({title:title || "", text:String(text || "")});
+    } : null
   };
   document.documentElement.classList.add("native-app");
 

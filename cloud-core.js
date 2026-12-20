@@ -103,6 +103,17 @@ function mergeSnapshot(local, remote) {
     const r = mergeById((local || {})[name], (remote || {})[name], idKey);
     out[name] = r.list; stats[name] = r;
   }
+  // Ombre ledger 同 hash 冲突按状态优先级：sent 不能被旧 dropped/skipped 盖掉。
+  const priority = {sent: 4, "skipped-duplicate": 3, dropped: 2};
+  const ledgerMap = new Map();
+  for (const row of [...((local || {}).ombreLedger || []), ...((remote || {}).ombreLedger || [])]) {
+    if (!row || row.hash == null) continue;
+    const cur = ledgerMap.get(String(row.hash));
+    if (!cur || (priority[row.status] || 0) > (priority[cur.status] || 0)
+      || ((priority[row.status] || 0) === (priority[cur.status] || 0) && stamp(row) >= stamp(cur)))
+      ledgerMap.set(String(row.hash), row);
+  }
+  out.ombreLedger = [...ledgerMap.values()];
   for (const name of ["persona","memState"]) {
     const l = (local || {})[name], r = (remote || {})[name];
     out[name] = stamp(r) > stamp(l) ? r : (l || r || {});

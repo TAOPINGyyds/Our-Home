@@ -712,6 +712,83 @@ function estimateTokens(text){
   const cjk = (t.match(/[一-鿿぀-ヿ가-힯]/g) || []).length;
   return Math.round(cjk + (t.length - cjk) / 4);
 }
+/* ---------- v51：导出路由（纯决策） ----------
+   APK WebView 接不住 Blob 下载，a.click() 不抛错也不能证明保存成功，
+   所以原生壳/未知 WebView 绝不走下载。文本分享与自动复制有大小门控，
+   避免超大备份被系统静默截断；超限进选择弹层，由用户明确尝试复制
+   或改用浏览器导出文件。阈值是保守起点，真机验证后再调整。 */
+const EXPORT_LIMITS = {textShareBytes:300000, copyBytes:400000,
+  segmentBytes:240000, modalChars:500000};
+function exportByteLength(text){
+  const t = String(text || "");
+  let bytes = 0;
+  for(let i=0;i<t.length;i++){
+    const c = t.charCodeAt(i);
+    if(c < 0x80) bytes += 1;
+    else if(c < 0x800) bytes += 2;
+    else if(c >= 0xd800 && c <= 0xdbff && i + 1 < t.length
+      && t.charCodeAt(i+1) >= 0xdc00 && t.charCodeAt(i+1) <= 0xdfff){ bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+function splitExportText(text, maxBytes){
+  const value = String(text || "");
+  const limit = Math.max(1024, Number(maxBytes) || EXPORT_LIMITS.segmentBytes);
+  if(!value) return [""];
+  const parts = [];
+  let start = 0, bytes = 0;
+  for(let i=0;i<value.length;i++){
+    const c = value.charCodeAt(i);
+    let width = 1, units = 1;
+    if(c >= 0x80 && c < 0x800) width = 2;
+    else if(c >= 0xd800 && c <= 0xdbff && i + 1 < value.length
+      && value.charCodeAt(i+1) >= 0xdc00 && value.charCodeAt(i+1) <= 0xdfff){ width = 4; units = 2; }
+    else if(c >= 0x800) width = 3;
+    if(bytes && bytes + width > limit){
+      parts.push(value.slice(start, i));
+      start = i; bytes = 0;
+    }
+    bytes += width;
+    i += units - 1;
+  }
+  if(start < value.length) parts.push(value.slice(start));
+  return parts;
+}
+function classifyExportEnvironment(env){
+  const e = env || {};
+  const ua = String(e.userAgent || "");
+  const nativeKind = e.bridgeKind || (/;\s*wv\)/i.test(ua) ? "webview" : "browser");
+  const inShell = nativeKind !== "browser";
+  return {nativeKind, inShell,
+    preferDownload: !inShell && !!e.finePointer && Number(e.innerWidth) >= 768
+      && !/Android|iPhone|iPad|iPod/i.test(ua)};
+}
+function planExportRoute(env){
+  const e = env || {};
+  const chars = Math.max(0, Number(e.chars) || 0);
+  const bytes = Math.max(0, Number(e.bytes) || 0);
+  const kind = e.nativeKind || "browser";
+  const inShell = kind === "capacitor" || kind === "minimal" || kind === "webview";
+  const canTextShare = bytes <= EXPORT_LIMITS.textShareBytes;
+  const canAutoCopy = bytes <= EXPORT_LIMITS.copyBytes;
+  const canRenderModal = chars <= EXPORT_LIMITS.modalChars;
+  let route = "modal";
+  if(e.hasNativeShare && canTextShare) route = "native-share";
+  else if(inShell) route = canAutoCopy ? "copy" : "modal";
+  else if(e.preferDownload) route = "download";
+  else if(e.canShareFiles) route = "file-share";
+  else if(e.canShareText && canTextShare) route = "text-share";
+  else if(canAutoCopy) route = "copy";
+  return {route, inShell, canTextShare, canAutoCopy, canRenderModal,
+    fallback:"modal", limits:{...EXPORT_LIMITS}};
+}
+function isShareCancelled(err){
+  if(!err) return false;
+  if(err.name === "AbortError") return true;
+  return /share\s*cancell?ed|user\s*cancell?ed|cancell?ed\s*by\s*user/i
+    .test(String(err.message || err));
+}
 /* 把一轮请求拆成：背景注入块（逐块字数）+ 对话历史（条数/字数）+ 汇总 */
 function summarizePayload(payload){
   const msgs = payload && Array.isArray(payload.messages) ? payload.messages : [];
@@ -788,7 +865,9 @@ const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyA
   CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
   fmtMsgStamp, stampMessageContent, filterStaleConcerns, annotateStaleText,
   INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload,
-  inspectorKindLabel, inspectorToMarkdown, estimateTokens};
+  inspectorKindLabel, inspectorToMarkdown, estimateTokens,
+  EXPORT_LIMITS, exportByteLength, splitExportText,
+  classifyExportEnvironment, planExportRoute, isShareCancelled};
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 root.ChatCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
