@@ -60,9 +60,9 @@ ok("v50 上下文入序与锚点接线：historyForApi 排序副本、锚点进�
     "historyForApi 必须对 scope 副本排序");
   assert.ok(hist.includes("ChatCore.contextTimeAnchor(scope"),
     "时间锚点必须进背景首块");
-  assert.ok(src.includes('const APP_VERSION = "v53"'), "APP_VERSION 须为 v53");
+  assert.ok(src.includes('const APP_VERSION = "v54"'), "APP_VERSION 须为 v54");
   const sw = fs.readFileSync(__dirname + "/sw.js", "utf8");
-  assert.ok(sw.includes('const CACHE = "you-home-v53"'), "sw CACHE 须与 APP_VERSION 一致");
+  assert.ok(sw.includes('const CACHE = "you-home-v54"'), "sw CACHE 须与 APP_VERSION 一致");
 });
 
 console.log(`app-binding: ${passed} 组通过`);
@@ -140,7 +140,7 @@ ok("v52 背景瘦身接线：MCP去重共用、能力独立块、日记去重、
   assert.ok(src.includes("ActionCore.dedupeMcpServers(mcpCandidates())"));
   assert.ok(src.includes("ChatCore.dedupeDiaryFeed(diary, OC.textOverlap).slice(0,3)"));
   assert.ok(src.includes("MC.rankFacts("));
-  assert.ok(src.includes('const APP_VERSION = "v53"'));
+  assert.ok(src.includes('const APP_VERSION = "v54"'));
   const act = fs.readFileSync(__dirname + "/action-core.js", "utf8");
   assert.ok(act.includes("【能力清单】"));
 });
@@ -167,3 +167,18 @@ ok("v53 时间前缀修复接线：标注带 role、背景明令禁止、输出�
   assert.ok((src.match(/stripLeadingTimestamp/g) || []).length >= 2,
     "流式显示与最终正文都剥离");
 });
+
+ok("v54 上下文组装接线：文件首轮全文、最新句锚点、去假回复、能力前置", () => {
+  assert.ok(src.includes("ChatCore.planHistoryAssembly(recent)"),
+    "historyForApi 须走组装计划");
+  assert.ok(src.includes("includeFiles: assembly.fileFull[i]"),
+    "文件全文按计划带入，不再最近一份永带");
+  assert.ok(!src.includes("lastFileIdx"), "旧 lastFileIdx 逻辑删净");
+  assert.ok(src.includes("ChatCore.appendLatestAnchor(content)"),
+    "最新本人消息加锚点");
+  assert.ok(!src.includes("嗯，我都记着"), "假 assistant 回复删净");
+  assert.ok(src.includes("[capabilityBlock, vaultBlock, ...blocks]"),
+    "能力清单与私藏说明前置且稳定");
+  assert.ok(src.includes("是背景资料，不是对话"), "背景块明确标注不是对话");
+});
+console.log("app-binding v54 测试全过");

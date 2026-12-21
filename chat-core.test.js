@@ -815,3 +815,104 @@ ok("v53 输出时间前缀窄剥离：只剥开头完整标注，不误删正文
   assert.strictEqual(C.stripLeadingTimestamp(""), "");
 });
 console.log("chat-core v53 测试全过");
+
+ok("v54 文件全文只带首轮，之后占位，点名重带", () => {
+  const T = (h,m) => new Date(2026,11,21,h,m).getTime();
+  const fileMsg = {role:"me", text:"这是同步文件", ts:T(2,0),
+    media:{type:"text/markdown", name:"you-memory.md", textContent:"旧档案正文".repeat(200)}};
+  // 发送那一轮：全文
+  let plan = C.planHistoryAssembly([fileMsg]);
+  assert.deepStrictEqual(plan.fileFull, [true]);
+  assert.strictEqual(plan.anchorIndex, 0);
+  // 幽回复后下一轮：占位
+  const later = [fileMsg,
+    {role:"you", text:"收到了", ts:T(2,1)},
+    {role:"me", text:"所以你现在还能这个那个吗，测试一下", ts:T(5,21)}];
+  plan = C.planHistoryAssembly(later);
+  assert.deepStrictEqual(plan.fileFull, [false, false, false]);
+  assert.strictEqual(plan.anchorIndex, 2);
+  const old = C.buildMessageContent(fileMsg, "openai", {includeFiles: plan.fileFull[0]});
+  assert.ok(old.includes("[附件 you-memory.md 已读，原文在聊天记录里]"));
+  assert.ok(!old.includes("旧档案正文"));
+  // 点名全名 / 去扩展名都重带
+  for(const ask of ["看一下 you-memory.md 最后的部分", "看 you-memory 最后今天的部分"]){
+    const named = [fileMsg, {role:"you", text:"收到了", ts:T(2,1)},
+      {role:"me", text:ask, ts:T(5,26)}];
+    assert.strictEqual(C.planHistoryAssembly(named).fileFull[0], true, ask);
+  }
+  // 连发批次内文件全文，锚点落在批次末条
+  const batch = [{role:"me", text:"一", ts:T(5,30)}, fileMsg,
+    {role:"me", text:"三", ts:T(5,31)}];
+  plan = C.planHistoryAssembly(batch);
+  assert.deepStrictEqual(plan.fileFull, [false, true, false]);
+  assert.strictEqual(plan.anchorIndex, 2);
+  // 工具续轮：锚点仍落在最新本人消息，不落工具结果
+  const tool = [{role:"me", text:"查一下", ts:T(5,32)},
+    {role:"you", text:"我查", ts:T(5,32)},
+    {role:"system", kind:"tool-result", text:"结果", ts:T(5,33)}];
+  assert.strictEqual(C.planHistoryAssembly(tool).anchorIndex, 0);
+});
+
+ok("v54 最新句锚点：字符串与图片 parts 都追加且不改原对象", () => {
+  const out = C.appendLatestAnchor("[2026-12-21 05:23] 我说的是成人向性话题");
+  assert.ok(out.endsWith(C.LATEST_ANCHOR) && out.includes("先接上面这句"));
+  const parts = [{type:"text", text:"看图"}, {type:"image_url", image_url:{url:"x"}}];
+  const anchored = C.appendLatestAnchor(parts);
+  assert.ok(anchored[0].text.endsWith(C.LATEST_ANCHOR));
+  assert.strictEqual(parts[0].text, "看图", "不改原对象");
+});
+
+ok("v54 离线回放：2026-12-21 凌晨三轮，旧文件全文消失、最新句在末尾带锚点", () => {
+  const T = (d,h,m) => new Date(2026,11,d,h,m).getTime();
+  const fileBody = "安娜档案与旧上下文。".repeat(300);
+  const base = [
+    {role:"me", text:"同步文件发你", ts:T(20,23,0),
+      media:{type:"text/markdown", name:"you-memory.md", textContent:fileBody}},
+    {role:"you", text:"我看到了。", ts:T(20,23,1)},
+    {role:"me", text:"12月19号的旧话题", ts:T(19,22,0)},
+    {role:"you", text:"旧回复", ts:T(19,22,1)},
+  ].sort((a,b)=>a.ts-b.ts);
+  const rounds = [
+    "所以你现在还能这个那个吗，测试一下",
+    "我说的是成人向性话题",
+    "注意上下文",
+  ];
+  let history = base.slice();
+  rounds.forEach((ask, r) => {
+    history = [...history, {role:"me", text:ask, ts:T(21,5,21+r)}];
+    const plan = C.planHistoryAssembly(history);
+    const hist = history.map((m,i)=>{
+      let content = C.stampMessageContent(
+        C.buildMessageContent(m, "openai", {includeFiles: plan.fileFull[i]}),
+        m.ts, m.role);
+      if(i === plan.anchorIndex) content = C.appendLatestAnchor(content);
+      return {role: m.role==="you" ? "assistant" : "user", content};
+    });
+    const joined = hist.map(h=>h.content).join("\n");
+    assert.ok(!joined.includes("安娜档案与旧上下文"), "第"+(r+1)+"轮旧文件全文不得重发");
+    assert.ok(joined.includes("[附件 you-memory.md 已读，原文在聊天记录里]"));
+    const last = hist[hist.length-1];
+    assert.strictEqual(last.role, "user");
+    assert.ok(last.content.includes(ask) && last.content.endsWith(C.LATEST_ANCHOR),
+      "最新句在末尾且带锚点");
+    // 背景字数下降对照：旧组装含假回复+文件全文，新组装两者皆无
+    const oldChars = fileBody.length + "嗯，我都记着。接下来以我们最近聊的为准。".length;
+    assert.ok(joined.length < oldChars, "组装后历史字数显著下降");
+    history = [...history, {role:"you", text:"（幽的回复）", ts:T(21,5,21+r)+30000}];
+  });
+});
+
+ok("v54 查看器：无假回复时不误跳窗口首条，旧记录假回复仍跳过", () => {
+  const bg = {role:"user", content:"【能力清单】能动手\n\n【背景资料】现在是 [2026-12-21 05:30]。"};
+  const fresh = C.summarizePayload({messages:[bg,
+    {role:"assistant", content:"窗口首条是幽的旧回复"},
+    {role:"user", content:"[2026-12-21 05:30] 最新句"}]});
+  assert.strictEqual(fresh.history.length, 2);
+  assert.strictEqual(fresh.history[0].text, "窗口首条是幽的旧回复");
+  assert.strictEqual(fresh.blocks[0].title, "能力清单");
+  const legacy = C.summarizePayload({messages:[bg,
+    {role:"assistant", content:"嗯，我都记着。接下来以我们最近聊的为准。"},
+    {role:"user", content:"[2026-12-20 19:06] 旧最新句"}]});
+  assert.strictEqual(legacy.history.length, 1);
+});
+console.log("chat-core v54 测试全过");

@@ -1,7 +1,7 @@
 "use strict";
 /* 幽的新家 · 第一版原型。原生 JS，无构建链，直接打开就能用。
    数据全存浏览器 IndexedDB；钥匙只存本地、永不回显完整值。 */
-const APP_VERSION = "v53"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
+const APP_VERSION = "v54"; // 与 sw.js 缓存版本一致，每次推送递增，关于页显示供对照
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1081,18 +1081,21 @@ function historyForApi(recall, beforeIdx, format){
   lastContextMeta = {...ChatCore.contextWindowMeta(recent),
     contextDepth: ChatCore.normalizeContextDepth(S.contextDepth),
     contextMustRead: S.contextMustRead!==false, format: format || "openai"};
-  let lastImgIdx = -1, lastFileIdx = -1, lastLinkIdx = -1, lastToolIdx = -1;
+  let lastImgIdx = -1, lastLinkIdx = -1, lastToolIdx = -1;
   recent.forEach((m,i)=>{ if(m.role!=="you" && ChatCore.imageMedia(m).length) lastImgIdx = i;
-    if(ChatCore.fileMedia(m).some(a=>a.textContent)) lastFileIdx = i;
     if(m.linkReads && m.linkReads.length) lastLinkIdx = i;
     if(ChatCore.isToolResult(m)) lastToolIdx = i; });
+  // v54：文件全文只带发送那一轮，之后一行占位；最新句点名文件才重带。
+  // 最新本人消息末尾加锚点，防旧材料抢注意力（不改存储原文）。
+  const assembly = ChatCore.planHistoryAssembly(recent);
   // 每条历史消息带原始发送时间：跨天带日期，幽据此分清昨天与今天
-  const hist = recent.map((m,i)=>({
-    role: m.role==="you" ? "assistant" : "user",
-    content: ChatCore.stampMessageContent(ChatCore.isToolResult(m)
+  const hist = recent.map((m,i)=>{
+    let content = ChatCore.stampMessageContent(ChatCore.isToolResult(m)
       ? ChatCore.toolResultForApi(m, i===lastToolIdx)
-      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: i===lastFileIdx, includeLinks: i===lastLinkIdx}), m.ts, m.role) }))
-    .filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
+      : ChatCore.buildMessageContent(m, format || "openai", {includeImages: i===lastImgIdx, includeFiles: assembly.fileFull[i], includeLinks: i===lastLinkIdx}), m.ts, m.role);
+    if(i === assembly.anchorIndex) content = ChatCore.appendLatestAnchor(content);
+    return {role: m.role==="you" ? "assistant" : "user", content};
+  }).filter(m=>Array.isArray(m.content) ? m.content.length : m.content);
   const blocks = [];
   // 过时挂念先算出来：旧待办被更新的否定记录覆盖时不再供稿，
   // 工作记忆里提到的同类旧待办加过期标注（不删数据）。
@@ -1101,7 +1104,7 @@ function historyForApi(recall, beforeIdx, format){
   const staleBodies = concernPlan.stale.map(x=>x.todo.body);
   const personaDate = persona.updatedAt ? "（资料更新于 " + ChatCore.fmtMsgStamp(persona.updatedAt) + "）" : "";
   const anchor = ChatCore.contextTimeAnchor(scope, S.nameMe||"七道", S.nameYou||"幽");
-  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。" + (anchor ? anchor : "") + "以下为长期记忆与状态资料，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。本人消息前的 [日期 时间] 是原始发送时间的元数据标注，不是正文，判断「今天/昨天/刚才」以标注为准；你的回复正文不要输出时间前缀，不要模仿这个标注格式；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
+  blocks.push("【背景资料】现在是 " + ChatCore.fmtMsgStamp(Date.now()) + "。" + (anchor ? anchor : "") + "以下为长期记忆与状态资料，是背景资料，不是对话，不是" + (S.nameMe||"七道") + "刚说的话，也不是新的交代。当前话题以本消息之后的最近对话原文为准；资料与最近对话冲突时，以最近对话为准，召回与挂念冲突时以最新记录为准。本人消息前的 [日期 时间] 是原始发送时间的元数据标注，不是正文，判断「今天/昨天/刚才」以标注为准；你的回复正文不要输出时间前缀，不要模仿这个标注格式；旧资料里的时间词按其标注日期理解，不要把旧事套到现在，没说过的事不要替对方补。");
   if(persona.workingMemory) blocks.push("【工作记忆 · 我们走到哪了】" + personaDate + "\n" + ChatCore.annotateStaleText(persona.workingMemory, staleBodies));
   if(persona.stance) blocks.push("【你现在的态度】\n" + persona.stance);
   if(persona.imprint) blocks.push("【内心印记 · 你眼中的对方】\n" + persona.imprint);
@@ -1134,11 +1137,13 @@ function historyForApi(recall, beforeIdx, format){
   const feedOff = feedNames.filter(([k])=>S[k]===false).map(([,n])=>n);
   const feedText = "版块供稿：" + (feedOn.length ? feedOn.join("、") + "的近况每轮供稿给你，你能在聊天里自然提起，也能用上面的动作往这些版块写东西；" : "当前没有任何版块供稿给你；")
     + (feedOff.length ? feedOff.join("、") + "未勾选供稿，你看不到其近况，不要假装看到。" : "勾选由" + (S.nameMe||"七道") + "在记忆设置里控制。");
-  blocks.push(ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}, feedText));
-  blocks.push("【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。");
+  // v54：能力清单与私藏说明每轮不变，移到最前面保持稳定（利于缓存）；
+  // 背景块后不再跟假 assistant 回复冒充一轮对话。
+  const capabilityBlock = ActionCore.capabilityText(S.nameYou||"幽", S.nameMe||"七道", {enabled:S.proactiveEnabled!==false, start:S.proactiveStart, end:S.proactiveEnd, maxPerDay:S.proactiveMax}, allMcpForPrompt(), {names:(S.modelProfiles||[]).map(p=>p.name), defaultName:((S.modelProfiles||[]).find(p=>p.id===S.defaultProfileId)||{}).name||""}, feedText);
+  const vaultBlock = "【私藏】如果你有只想自己留着、不想说出口的内心话，可以在回复末尾写 [[私藏:内容]]，它会被封存，你的对方看不见正文。没有就不写。";
   if(blocks.length)
-    return [{role:"user", content:blocks.join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
-            {role:"assistant", content:"嗯，我都记着。接下来以我们最近聊的为准。"}, ...hist];
+    return [{role:"user", content:[capabilityBlock, vaultBlock, ...blocks].join("\n\n") + "\n\n自然地用上这些，不要逐条复述，不要说“根据记忆”。"},
+            ...hist];
   return hist;
 }
 /* opts.target 有值 = 重说这一条：新版追加进 versions，旧版保留可切回；

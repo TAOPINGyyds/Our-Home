@@ -361,7 +361,7 @@ function fileMedia(m){ return mediaList(m).filter(a=>a && !String(a.type||"").st
 function attachmentForApi(a, includeFull){
   const name=a.name||"未命名文件";
   if(a.textContent){
-    if(!includeFull) return "【文件："+name+"】（内容已在前面的消息中提供）";
+    if(!includeFull) return "[附件 "+name+" 已读，原文在聊天记录里]";
     const body=String(a.textContent).slice(0,30000);
     const trunc=String(a.textContent).length>30000?"\n…（文件过长，已截取前 30000 字）":"";
     return "【文件："+name+"】\n"+body+trunc+"\n【文件结束："+name+"】";
@@ -609,6 +609,60 @@ function stampMessageContent(content, ts, role){
     const i = parts.findIndex(x => x && x.type === "text" && typeof x.text === "string");
     if(i >= 0) parts[i] = {...parts[i], text: stamp + " " + parts[i].text};
     else parts.unshift({type:"text", text:stamp});
+    return parts;
+  }
+  return content;
+}
+
+/* ---------- v54：文件全文只带首轮 + 最新句锚点 ----------
+   此前只带「最近一份文件」全文，但只要之后没发新文件，旧文件
+   每一轮都整份重发抢注意力（2026-12-21 凌晨鬼打墙现行）。
+   新规则：文件全文只在发送它的那一轮（最新本人连发批次）带入；
+   之后只留一行占位。最新批次点名该文件（全名或去扩展名）时
+   重新带全文。文件与聊天记录本身不删。 */
+const LATEST_ANCHOR = "（先接上面这句；背景资料和旧对话只作参考，不要拿旧事代替回答；这行是元数据，不要输出）";
+function latestMeBatch(list){
+  // 最新本人连发批次：从尾部跳过对方/工具消息后，连续的本人消息。
+  let end = list.length - 1;
+  while(end >= 0 && (!list[end] || list[end].role !== "me")) end--;
+  if(end < 0) return {start:-1, end:-1, text:""};
+  let start = end;
+  while(start > 0 && list[start-1] && list[start-1].role === "me") start--;
+  return {start, end,
+    text:list.slice(start, end+1).map(m=>String((m && m.text) || "")).join("\n")};
+}
+function fileNamedIn(text, name){
+  const hay = String(text || "").toLowerCase();
+  const full = String(name || "").trim().toLowerCase();
+  if(!full) return false;
+  if(hay.includes(full)) return true;
+  const stem = full.replace(/\.[a-z0-9]{1,8}$/i, "");
+  return stem.length >= 3 && hay.includes(stem);
+}
+function planHistoryAssembly(recent){
+  const list = Array.isArray(recent) ? recent : [];
+  const batch = latestMeBatch(list);
+  const fileFull = list.map((m, i) => {
+    const files = fileMedia(m).filter(a=>a.textContent);
+    if(!files.length) return false;
+    if(i >= batch.start && i <= batch.end) return true;
+    return files.some(a=>fileNamedIn(batch.text, a.name));
+  });
+  return {fileFull, anchorIndex: batch.end};
+}
+function appendLatestAnchor(content){
+  if(typeof content === "string")
+    return content ? content + "\n" + LATEST_ANCHOR : LATEST_ANCHOR;
+  if(Array.isArray(content)){
+    const parts = content.map(x => x && typeof x === "object" ? {...x} : x);
+    for(let i = parts.length - 1; i >= 0; i--){
+      if(parts[i] && parts[i].type === "text" && typeof parts[i].text === "string"){
+        parts[i] = {...parts[i],
+          text: parts[i].text ? parts[i].text + "\n" + LATEST_ANCHOR : LATEST_ANCHOR};
+        return parts;
+      }
+    }
+    parts.push({type:"text", text:LATEST_ANCHOR});
     return parts;
   }
   return content;
@@ -873,7 +927,10 @@ function summarizePayload(payload){
       const m = part.match(/^【([^】]+)】/);
       blocks.push({title: m ? m[1] : "背景资料", chars: part.length, text: part});
     }
-    historyStart = (msgs[1] && msgs[1].role === "assistant") ? 2 : 1;
+    // v54 起背景块后不再跟假 assistant 回复；旧记录的假回复按原文识别跳过，
+    // 窗口首条恰为对方消息时不得误跳。
+    historyStart = (msgs[1] && msgs[1].role === "assistant"
+      && contentText(msgs[1].content).startsWith("嗯，我都记着")) ? 2 : 1;
   }
   const history = msgs.slice(historyStart).map(m => ({
     role: m.role, chars: contentText(m.content).length, text: contentText(m.content)}));
@@ -935,7 +992,9 @@ const api = {buildMessageContent, imageMedia, mediaList, parseDataUrl, classifyA
   sortContextMessages, contextTimeAnchor, contextWindowMeta,
   selectContextMessages, isToolResult, toolResultForApi, MIN_CONTEXT_ROUNDS,
   CONTEXT_DEPTH_OPTIONS, normalizeContextDepth, planContext, applyFeed, normalizeFeedCharLimit,
-  fmtMsgStamp, stampMessageContent, composerDecision, recoverOutbox,
+  fmtMsgStamp, stampMessageContent, LATEST_ANCHOR, latestMeBatch,
+  fileNamedIn, planHistoryAssembly, appendLatestAnchor,
+  composerDecision, recoverOutbox,
   outboxBatchToMessages, stripLeadingTimestamp, filterStaleConcerns, annotateStaleText, dedupeDiaryFeed,
   INSPECTOR_KEEP, redactPayload, trimInspectorRecords, summarizePayload,
   inspectorKindLabel, inspectorToMarkdown, estimateTokens,
